@@ -34,7 +34,7 @@ services:
       - DB_LOC=${DB_LOC:-Local}
       
       # Git配置 (Gitee)
-      - GITEE_REPO_URL=${GITEE_REPO_URL:-https://gitee.com/lpx03/docker-image-sync-platform.git}
+      - GITEE_REPO_URL=${GITEE_REPO_URL:-https://gitee.com/lpx03/docker_image_pusher.git}
       - GITEE_USERNAME=${GITEE_USERNAME:-<REDACTED_PHONE>}
       - GITEE_PASSWORD=${GITEE_PASSWORD:-<REDACTED_PASSWORD>}
       - GITEE_TOKEN=${GITEE_TOKEN:-REDACTED_API_TOKEN}
