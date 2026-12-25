@@ -11,6 +11,8 @@
 # Output of the go build
 /bin/
 /build/
+# Root build output: Linux binary without extension (go build produces ./docker-image-sync-platform)
+/docker-image-sync-platform
 
 __pycache__
 
