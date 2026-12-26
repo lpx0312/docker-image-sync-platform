@@ -116,6 +116,28 @@ type AliyunConfig struct {
 	Region    string `json:"region"`    // 地域
 }
 
+// ImagesRepoSyncConfig images-repo-sync（接口同步服务）连接配置
+//
+// 供「接口同步」引擎调用内网 images-repo-sync 服务时使用，存于 system_configs 表。
+type ImagesRepoSyncConfig struct {
+	BaseURL        string `json:"base_url"`        // 服务地址，如 http://192.168.0.15:8081
+	Username       string `json:"username"`        // 登录用户名
+	Password       string `json:"password"`        // 登录密码（加密存储）
+	DockerHubProxy string `json:"docker_hub_proxy"` // Docker Hub 镜像代理域名（如 docker.1102345.xyz），为空表示不改写源地址
+	DefaultArch    string `json:"default_arch"`    // 默认同步架构：all / amd64 / arm64
+}
+
+// images-repo-sync 配置键名与分组
+const (
+	ImagesRepoSyncKeyBaseURL        = "irs_base_url"
+	ImagesRepoSyncKeyUsername       = "irs_username"
+	ImagesRepoSyncKeyPassword       = "irs_password"
+	ImagesRepoSyncKeyDockerHubProxy = "irs_docker_hub_proxy"
+	ImagesRepoSyncKeyDefaultArch    = "irs_default_arch"
+	ImagesRepoSyncConfigGroup       = "images_repo_sync"
+	ImagesRepoSyncDefaultArch       = "all"
+)
+
 // NewConfigService 创建新的配置服务实例
 //
 // 初始化配置服务，设置数据库连接、加密服务和日志记录器。
@@ -597,6 +619,81 @@ func (cs *ConfigService) GetAliyunConfig() (AliyunConfig, error) {
 	config.Region = region
 
 	return config, nil
+}
+
+// SetImagesRepoSyncConfig 保存 images-repo-sync 连接配置
+//
+// BaseURL / Username 始终写入；Password 为空时保留旧密码（前端编辑时密码以 *** 占位回显，
+// 未修改则留空提交）；DockerHubProxy 允许清空；DefaultArch 为空时回落为 all。
+func (cs *ConfigService) SetImagesRepoSyncConfig(config ImagesRepoSyncConfig) error {
+	config.BaseURL = strings.TrimSpace(config.BaseURL)
+	config.Username = strings.TrimSpace(config.Username)
+	config.DockerHubProxy = strings.TrimSpace(config.DockerHubProxy)
+	config.DefaultArch = strings.TrimSpace(config.DefaultArch)
+	if config.DefaultArch == "" {
+		config.DefaultArch = ImagesRepoSyncDefaultArch
+	}
+
+	tx := cs.db.Begin()
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+		}
+	}()
+
+	type entry struct {
+		key, value, description string
+	}
+	entries := []entry{
+		{ImagesRepoSyncKeyBaseURL, config.BaseURL, "接口同步服务地址"},
+		{ImagesRepoSyncKeyUsername, config.Username, "接口同步服务用户名"},
+		{ImagesRepoSyncKeyDockerHubProxy, config.DockerHubProxy, "Docker Hub 镜像代理域名"},
+		{ImagesRepoSyncKeyDefaultArch, config.DefaultArch, "接口同步默认架构"},
+	}
+	if strings.TrimSpace(config.Password) != "" {
+		entries = append(entries, entry{ImagesRepoSyncKeyPassword, config.Password, "接口同步服务密码"})
+	}
+
+	for order, e := range entries {
+		if err := cs.setConfigWithTx(tx, e.key, e.value, e.description, ImagesRepoSyncConfigGroup, order+1); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("failed to set %s: %w", e.key, err)
+		}
+	}
+
+	if err := tx.Commit().Error; err != nil {
+		cs.logger.WithError(err).Error("Failed to commit images-repo-sync config transaction")
+		return fmt.Errorf("failed to commit images-repo-sync config: %w", err)
+	}
+
+	// 清理缓存，确保下次读取时获取最新值
+	for _, e := range entries {
+		cs.cache.Delete(e.key)
+	}
+
+	cs.logger.Info("Successfully set images-repo-sync config")
+	return nil
+}
+
+// GetImagesRepoSyncConfig 读取 images-repo-sync 连接配置（密码自动解密）
+func (cs *ConfigService) GetImagesRepoSyncConfig() ImagesRepoSyncConfig {
+	var config ImagesRepoSyncConfig
+
+	config.BaseURL, _ = cs.GetConfig(ImagesRepoSyncKeyBaseURL)
+	config.Username, _ = cs.GetConfig(ImagesRepoSyncKeyUsername)
+	config.Password, _ = cs.GetConfig(ImagesRepoSyncKeyPassword)
+	config.DockerHubProxy, _ = cs.GetConfig(ImagesRepoSyncKeyDockerHubProxy)
+	config.DefaultArch, _ = cs.GetConfig(ImagesRepoSyncKeyDefaultArch)
+	if strings.TrimSpace(config.DefaultArch) == "" {
+		config.DefaultArch = ImagesRepoSyncDefaultArch
+	}
+
+	return config
+}
+
+// IsConfigured 判断接口同步服务是否已配置到可用的程度（地址、用户名、密码齐全）
+func (c ImagesRepoSyncConfig) IsConfigured() bool {
+	return c.BaseURL != "" && c.Username != "" && c.Password != ""
 }
 
 // needsEncryption 判断配置是否需要加密

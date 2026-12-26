@@ -22,6 +22,7 @@
       <div class="tab-content">
         <GitConfigForm v-if="activeTab === 'git'" />
         <AliyunConfigForm v-if="activeTab === 'aliyun'" />
+        <ImagesRepoSyncConfigForm v-if="activeTab === 'irs'" />
 
         <div v-if="activeTab === 'system'" class="system-section">
           <div class="system-card">
@@ -72,9 +73,10 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Setting, Connection, Cloudy } from '@element-plus/icons-vue'
+import { Setting, Connection, Cloudy, Link } from '@element-plus/icons-vue'
 import GitConfigForm from '@/components/GitConfigForm.vue'
 import AliyunConfigForm from '@/components/AliyunConfigForm.vue'
+import ImagesRepoSyncConfigForm from '@/components/ImagesRepoSyncConfigForm.vue'
 import { systemAPI } from '@/api'
 
 const activeTab = ref('git')
@@ -82,6 +84,7 @@ const activeTab = ref('git')
 const tabs = [
   { key: 'git', label: 'Git 配置', icon: Connection },
   { key: 'aliyun', label: '镜像仓库配置', icon: Cloudy },
+  { key: 'irs', label: '接口同步服务', icon: Link },
   { key: 'system', label: '系统设置', icon: Setting },
 ]
 

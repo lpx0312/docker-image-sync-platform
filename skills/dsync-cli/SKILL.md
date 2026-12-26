@@ -57,9 +57,11 @@ Windows：下载 `dsync-windows-amd64.zip` 解压，把 `dsync-windows-amd64.exe
 |---|---|
 | 同步单个镜像并等待完成 | `dsync sync <镜像>[:tag]` |
 | 同步到指定仓库 | `dsync sync nginx:1.25 --acr <别名>` |
+| 接口同步（内网加速，经 Docker Hub 代理拉取后直推） | `dsync sync nginx:1.25 --engine images_repo_sync --mode flat --acr <别名>` |
 | 批量同步 | `dsync batch -f images.txt [--acr ns]` |
 | 只提交不等待（脚本场景） | `dsync sync <镜像> --no-wait` |
 | 查任务状态 | `dsync task status <task-id>` / `task list [--status failed]` |
+| 查接口同步任务的逐行日志 | `dsync task logs <task-id> [--follow]` |
 | 重试失败记录 | `dsync retry --task <task-id>` |
 | 查镜像同步记录（单条维度，支持过滤/搜索/去重） | `dsync image list [--status failed] [--search kw]` |
 | 查镜像同步状态统计 | `dsync image stats` |
@@ -104,6 +106,29 @@ Error: 已拦截: 镜像已存在于目标仓库（registry.cn-hangzhou.aliyuncs
 
 **提交限流**：平台每 12 秒只允许 1 次提交，CLI 遇 429 自动退避重试。看到「限流重试」提示时等待即可，不要手动反复重试。
 
+## 接口同步（images_repo_sync，内网加速）
+
+默认的同步方式是 GitHub Actions（海外 runner 推送较慢）。平台还支持「接口同步」：由内网 images-repo-sync 服务经 Docker Hub 代理拉取镜像并直接推送到目标仓库，速度更快，且平台会保存逐行同步日志。
+
+**何时使用**：用户提到「接口同步 / 内网同步 / irs / 同步太慢 / 走代理」时使用；否则保持默认方式。
+
+**前提**：平台「系统配置 → 接口同步服务」已填写服务地址、账号、密码（管理员在 Web 端配置，CLI 无对应命令）。提交报「接口同步服务未配置」时提示用户去配置，不要回退成 --force 重试。
+
+**必须显式指定目标仓库与同步类型**（一个任务对应一个目标仓库，不做亲和性自动选择）：
+
+```bash
+# --engine 可简写 irs；--mode 三选一
+dsync sync nginx:1.25 --engine images_repo_sync --mode flat          --acr lpx03   # 单一项目(扁平)：lpx03/nginx:1.25
+dsync sync bitnami/redis:7.0 --engine irs --mode preserve_path --acr lpx03         # 保持源项目路径：lpx03/bitnami/redis:7.0
+dsync sync bitnami/redis:7.0 --engine irs --mode replace_host  --acr lpx03         # 仅替换仓库地址：bitnami/redis:7.0
+```
+
+- `--arch` 取 `all`（默认，与 Actions 方式一致）/ `amd64` / `arm64`。
+- Docker Hub 官方镜像（如 `nginx`）在 `preserve_path` / `replace_host` 下目标路径会带 `library/`（如 `lpx03/library/nginx`），这是 images-repo-sync 的规则，交付地址时原样转述。
+- **阿里云 ACR 的目标只能用 `--mode flat`**：ACR 的仓库名称不支持 `/`（嵌套路径），`preserve_path` / `replace_host` 生成的 `lpx03/library/...` 会被 ACR 拒绝（`requested access to the resource is denied`）。这两种模式适用于支持嵌套仓库名的目标仓库（如 Harbor）。
+- 接口同步任务同样用 `task status <task-id> [--watch]` 跟踪；逐行日志用 `task logs <task-id> [--follow]`（GitHub Actions 方式的任务没有逐行日志）。
+- 接口同步任务的失败原因看 `task logs`：常见为源镜像 Tag 不存在、目标仓库凭据错误、代理域名不可达。
+
 ## 批量同步与「换源」完整闭环
 
 用户的「把部署文件里的海外镜像换成国内地址」包含两半：**同步 + 写回文件**，两半都要完成。
@@ -137,14 +162,15 @@ Error: 已拦截: 镜像已存在于目标仓库（registry.cn-hangzhou.aliyuncs
 ## 失败处理
 
 ```bash
-dsync task status <task-id>       # 错误信息 + GitHub Actions 链接
+dsync task status <task-id>       # 错误信息 + GitHub Actions 链接 / 接口同步任务链接
+dsync task logs <task-id>         # 接口同步任务的逐行日志（GitHub Actions 任务无此日志）
 dsync task list --status failed   # 最近的失败任务
 dsync image list --status failed  # 失败的镜像记录（单条维度）
 dsync retry --task <task-id>      # 重试该任务下全部失败记录
 dsync image check <id>            # 校验远程是否真实存在，状态不一致时自动修正
 ```
 
-常见失败原因：源镜像地址/Tag 不存在、GitHub Actions 配额、网络问题。重试会立即重新触发同步（启动新的 GitHub Actions run），用 `task status <task-id> --watch` 跟踪；同任务多次重试由平台串行调度，不会重复同步。`image check` 用于怀疑状态与远程不一致时（手动删过远程镜像、Actions 异常）。
+常见失败原因：源镜像地址/Tag 不存在、GitHub Actions 配额、网络问题；接口同步任务还可能是目标仓库凭据错误或 Docker Hub 代理域名不可达。重试会立即重新触发同步（GitHub Actions 方式启动新的 run，接口同步方式新建一个服务端任务），用 `task status <task-id> --watch` 跟踪；同任务多次重试由平台串行调度，不会重复同步。`image check` 用于怀疑状态与远程不一致时（手动删过远程镜像、Actions 异常）。
 
 ## 403 权限错误
 

@@ -71,6 +71,14 @@ type Config struct {
 	Auth          AuthConfig          `mapstructure:"auth"`
 	GitHubActions GitHubActionsConfig `mapstructure:"github_actions"`
 	Security      SecurityConfig      `mapstructure:"security"`
+	// 接口同步（images-repo-sync）引擎的运行参数；连接信息（地址/账号/密码）不在这里，
+	// 由 Web「系统配置」页维护并存放于数据库
+	ImagesRepoSync ImagesRepoSyncRuntimeConfig `mapstructure:"images_repo_sync"`
+}
+
+// ImagesRepoSyncRuntimeConfig 接口同步引擎运行参数
+type ImagesRepoSyncRuntimeConfig struct {
+	TaskTimeoutMinutes int `mapstructure:"task_timeout_minutes"` // 单个同步任务从提交到结束的最长等待时间（分钟），超时按失败处理
 }
 
 // AuthConfig 认证配置
@@ -263,6 +271,9 @@ func setupEnvKeyMapping() {
 	viper.BindEnv("auth.jwt_secret", "JWT_SECRET")
 	viper.BindEnv("auth.default_admin_username", "DEFAULT_ADMIN_USERNAME")
 	viper.BindEnv("auth.default_admin_password", "DEFAULT_ADMIN_PASSWORD")
+
+	// 接口同步引擎运行参数
+	viper.BindEnv("images_repo_sync.task_timeout_minutes", "IMAGES_REPO_SYNC_TASK_TIMEOUT_MINUTES")
 }
 
 // setDefaults 设置默认配置值
@@ -300,6 +311,9 @@ func setDefaults() {
 	viper.SetDefault("auth.auto_logout_minutes", 30)
 	viper.SetDefault("auth.default_admin_username", "admin")
 	viper.SetDefault("auth.default_admin_password", "admin123")
+
+	// 大镜像批量同步耗时远超 GitHub Actions 路径，默认放宽到 3 小时
+	viper.SetDefault("images_repo_sync.task_timeout_minutes", 180)
 }
 
 // GetDSN 获取数据库连接字符串

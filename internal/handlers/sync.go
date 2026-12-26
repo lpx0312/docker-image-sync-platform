@@ -60,11 +60,13 @@ type SyncHandler struct {
 	ctx               context.Context             // 用于通知后台协程关闭
 	cancel            context.CancelFunc          // 取消函数
 	wg                sync.WaitGroup              // 等待后台协程完成
-	// taskLocks 使同一任务的 processSyncTask 串行执行（key=taskID）。
+	// processSyncTask 串行执行（key=taskID）。
 	// 手动重试可能对同任务连发多次（CLI retry --task 循环调用），
 	// 并发的 processSyncTask 会重复领取 pending 记录并并发提交
 	// images.txt 造成 SHA 冲突。锁对象随任务常驻（每个几十字节，不清理）
 	taskLocks sync.Map
+	// irsClient 接口同步（images-repo-sync）客户端工厂；nil 表示按数据库配置即时构建（测试可注入）
+	irsClient irsClientFactory
 }
 
 // NewSyncHandler 创建新的同步处理器实例
@@ -151,6 +153,18 @@ func parseBatchSyncRequest(c *gin.Context) (*models.BatchSyncRequest, bool) {
 		return nil, false
 	}
 
+	req.Engine = NormalizeSyncEngine(req.Engine)
+	if msg := validateImagesRepoSyncRequest(req.Engine, req.SyncMode, batchImagesRepoSyncArch(&req), req.AcrRegistryID); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+		return nil, false
+	}
+	if req.Engine == models.SyncEngineImagesRepoSync {
+		if msg := validateImagesRepoSyncBatchItems(req.Images); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+			return nil, false
+		}
+	}
+
 	normalizeBatchSyncRequest(&req)
 	return &req, true
 }
@@ -168,6 +182,9 @@ func (h *SyncHandler) buildBatchSyncTask(req *models.BatchSyncRequest) (*models.
 		MaxConcurrent: req.MaxConcurrent,
 		TotalImages:   len(req.Images),
 		AcrRegistryID: req.AcrRegistryID,
+		Engine:        req.Engine,
+		SyncMode:      req.SyncMode,
+		Arch:          batchImagesRepoSyncArch(req),
 	}
 
 	// 任务记录的镜像列表：每行一个镜像，目标标签以 :tag 后缀附加
@@ -202,9 +219,10 @@ func (h *SyncHandler) buildBatchSyncTask(req *models.BatchSyncRequest) (*models.
 				imageWithTag = originalImage + ":" + tag
 			}
 
-			// 多镜像任务自动解析归属；单镜像未显式指定 ACR 时同样解析
+			// 多镜像任务自动解析归属；单镜像未显式指定 ACR 时同样解析。
+			// 接口同步引擎一个任务对应一个目标仓库，必须显式指定，不做归属解析
 			acrRegistryID := req.AcrRegistryID
-			if autoResolveAcr || acrRegistryID == 0 {
+			if req.Engine != models.SyncEngineImagesRepoSync && (autoResolveAcr || acrRegistryID == 0) {
 				resolved, resolveErr := affinitySvc.ResolveTargetAcr(imageWithTag)
 				if resolveErr != nil {
 					return fmt.Errorf("解析镜像目标 ACR 失败: %w", resolveErr)
@@ -223,6 +241,8 @@ func (h *SyncHandler) buildBatchSyncTask(req *models.BatchSyncRequest) (*models.
 				Description:   img.Description,
 				OriginalInput: imageWithTag,
 				AcrRegistryID: acrRegistryID,
+				Engine:        req.Engine,
+				SyncMode:      req.SyncMode,
 			}
 
 			if err := tx.Create(record).Error; err != nil {
@@ -316,6 +336,12 @@ func (h *SyncHandler) SubmitSync(c *gin.Context) {
 		return
 	}
 
+	req.Engine = NormalizeSyncEngine(req.Engine)
+	if msg := validateImagesRepoSyncRequest(req.Engine, req.SyncMode, req.Architecture, req.AcrRegistryID); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+		return
+	}
+
 	if len(req.Images) > maxBatchSyncImages {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("单次最多同步 %d 个镜像", maxBatchSyncImages)})
 		return
@@ -337,6 +363,9 @@ func (h *SyncHandler) SubmitSync(c *gin.Context) {
 		TotalImages:   len(req.Images),          // 镜像总数
 		Description:   req.Description,          // 任务描述
 		AcrRegistryID: req.AcrRegistryID,        // ACR配置ID
+		Engine:        req.Engine,               // 同步执行方式
+		SyncMode:      req.SyncMode,             // 接口同步的目标路径模式
+		Arch:          req.Architecture,         // 接口同步的架构
 	}
 
 	// 构建镜像信息的JSON字符串
@@ -368,6 +397,8 @@ func (h *SyncHandler) SubmitSync(c *gin.Context) {
 				OriginalInput: originalInput,
 				Description:   req.Description,
 				AcrRegistryID: req.AcrRegistryID,
+				Engine:        req.Engine,
+				SyncMode:      req.SyncMode,
 			}
 
 			if err := tx.Create(record).Error; err != nil {
@@ -503,6 +534,13 @@ func (h *SyncHandler) GetSyncStatus(c *gin.Context) {
 		"github_action_url": task.GitHubActionURL, // GitHub Actions工作流URL
 		"github_run_id":     task.GitHubRunID,     // GitHub Actions运行ID
 		"commit_sha":        task.CommitSHA,       // 提交SHA值
+
+		// 同步方式（接口同步引擎的附加信息）
+		"engine":       task.Engine,                      // github_actions / images_repo_sync
+		"sync_mode":    task.SyncMode,                    // 接口同步的目标路径模式
+		"irs_task_id":  task.IrsTaskID,                   // images-repo-sync 侧任务 ID
+		"irs_task_url": h.imagesRepoSyncTaskURL(task),    // images-repo-sync 任务页面链接
+		"log_count":    h.imagesRepoSyncLogCount(task),   // 已落库的日志条数
 
 		// 时间信息
 		"started_at":   task.StartedAt,   // 任务开始时间
@@ -717,6 +755,12 @@ func (h *SyncHandler) processSyncTask(taskID string) {
 	// 空集是正常情况，安静返回而非将任务标记为失败
 	if len(records) == 0 {
 		logger.Logger.Info("任务下没有待同步的镜像记录", zap.String("task_id", taskID))
+		return
+	}
+
+	// 接口同步引擎：调用 images-repo-sync 服务完成同步，与 GitHub Actions 流程并列
+	if task.Engine == models.SyncEngineImagesRepoSync {
+		h.runImagesRepoSyncTask(taskID, task, records)
 		return
 	}
 
@@ -1596,6 +1640,11 @@ func (h *SyncHandler) parseImageNameAndTag(imageStr string) (string, string) {
 func (h *SyncHandler) SubmitMockBatchSync(c *gin.Context) {
 	req, ok := parseBatchSyncRequest(c)
 	if !ok {
+		return
+	}
+	// 模拟同步只在本地演练批量流程，不调用任何外部同步服务
+	if req.Engine == models.SyncEngineImagesRepoSync {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "模拟同步不支持接口同步方式"})
 		return
 	}
 

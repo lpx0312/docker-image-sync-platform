@@ -223,6 +223,15 @@
                 重试
               </el-button>
               <el-button
+                v-if="row.engine === 'images_repo_sync'"
+                link
+                type="primary"
+                size="small"
+                @click="openSyncLog(row)"
+              >
+                日志
+              </el-button>
+              <el-button
                 v-if="row.github_run_url"
                 link
                 type="primary"
@@ -302,6 +311,10 @@
         <el-descriptions-item label="任务ID" v-if="selectedImage.task_id">
           {{ selectedImage.task_id }}
         </el-descriptions-item>
+        <el-descriptions-item v-if="selectedImage.engine === 'images_repo_sync'" label="同步方式">
+          <el-tag size="small" type="success" round>{{ getSyncEngineText(selectedImage.engine) }}</el-tag>
+          <span class="detail-sub">同步类型：{{ getSyncModeText(selectedImage.sync_mode) }}</span>
+        </el-descriptions-item>
         <el-descriptions-item label="GitHub Run ID" v-if="selectedImage.github_run_id">
           {{ selectedImage.github_run_id }}
         </el-descriptions-item>
@@ -338,6 +351,13 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- 接口同步任务的逐行日志 -->
+    <SyncLogDialog
+      v-model="logDialogVisible"
+      :task-id="logTaskId"
+      :task-status="logTaskStatus"
+    />
   </div>
 </template>
 
@@ -356,9 +376,11 @@ import { useSyncStore } from '@/stores/sync'
 import { useImageStore } from '@/stores/image'
 import SingleSyncForm from '@/components/SingleSyncForm.vue'
 import BatchSyncForm from '@/components/BatchSyncForm.vue'
+import SyncLogDialog from '@/components/SyncLogDialog.vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import { useDebouncedCallback } from '@/composables/useDebouncedCallback'
 import { formatTime } from '@/utils/format'
+import { getSyncEngineText, getSyncModeText } from '@/utils/status'
 
 const syncStore = useSyncStore()
 const imageStore = useImageStore()
@@ -377,6 +399,24 @@ const checkingIds = ref([])
 const batchChecking = ref(false)
 const detailDialogVisible = ref(false)
 const selectedImage = ref(null)
+
+// 接口同步任务的日志弹窗：按记录跟踪所属任务，列表刷新后状态随之更新
+const logDialogVisible = ref(false)
+const logTaskId = ref('')
+const logRecordId = ref(null)
+const logRecord = computed(() =>
+  imageStore.images.find(img => img.id === logRecordId.value)
+)
+const logTaskStatus = computed(() => {
+  const status = logRecord.value?.sync_status
+  return ['pending', 'syncing', 'retrying'].includes(status) ? 'running' : 'completed'
+})
+
+const openSyncLog = (row) => {
+  logTaskId.value = row.task_id || ''
+  logRecordId.value = row.id
+  logDialogVisible.value = true
+}
 
 const statCards = computed(() => [
   { key: 'total', label: '总镜像数', value: imageStore.imageStats.total, icon: Box },
@@ -589,11 +629,8 @@ const startStatusPolling = () => {
     if (syncStore.currentTask &&
         (syncStore.currentTask.status === 'pending' || syncStore.currentTask.status === 'running')) {
       try {
-        if (syncStore.currentTask.total_images > 1) {
-          await syncStore.getBatchSyncStatus(syncStore.currentTask.task_id)
-        } else {
-          await syncStore.getSyncStatus(syncStore.currentTask.task_id)
-        }
+        // 批量任务的状态同样由单任务状态接口返回（/sync/batch/status 已废弃，返回 410）
+        await syncStore.getSyncStatus(syncStore.currentTask.task_id)
       } catch { /* polling error ignored */ }
     }
 
@@ -624,7 +661,7 @@ onUnmounted(() => {
     clearInterval(statusPollingTimer)
     statusPollingTimer = null
   }
-  clearTimeout(searchTimer)
+  // 搜索防抖由 useDebouncedCallback 在卸载时自动取消，这里无需额外清理
 })
 </script>
 
@@ -763,6 +800,12 @@ onUnmounted(() => {
   font-size: 12.5px;
   word-break: break-all;
   color: var(--color-text-primary);
+}
+
+.detail-sub {
+  margin-left: 10px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
 }
 
 .text-muted {

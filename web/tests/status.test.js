@@ -6,8 +6,12 @@ import {
   getGitHubStatusText,
   getGitHubConclusionType,
   getGitHubConclusionText,
+  getSyncEngineText,
+  getSyncModeText,
   getStatusType,
-  getStatusText
+  getStatusText,
+  syncModeOptions,
+  syncArchOptions
 } from '@/utils/status'
 
 describe('同步状态映射', () => {
@@ -99,5 +103,28 @@ describe('统一入口 getStatusType/getStatusText', () => {
   it('未知分发类型兜底', () => {
     expect(getStatusType('failed', 'bogus')).toBe('info')
     expect(getStatusText('failed', 'bogus')).toBe('未知')
+  })
+})
+
+describe('同步方式与同步类型映射', () => {
+  it('同步方式文本，缺省按 GitHub Actions 处理', () => {
+    expect(getSyncEngineText('github_actions')).toBe('GitHub Actions')
+    expect(getSyncEngineText('images_repo_sync')).toBe('接口同步')
+    expect(getSyncEngineText('')).toBe('GitHub Actions')
+    expect(getSyncEngineText(undefined)).toBe('GitHub Actions')
+  })
+
+  it('同步类型文本与选项值和后端常量一致', () => {
+    expect(getSyncModeText('flat')).toBe('单一项目（扁平）')
+    expect(getSyncModeText('preserve_path')).toBe('保持源项目路径')
+    expect(getSyncModeText('replace_host')).toBe('仅替换仓库地址')
+    expect(getSyncModeText('unknown')).toBe('—')
+    expect(syncModeOptions.map((opt) => opt.value)).toEqual(['flat', 'preserve_path', 'replace_host'])
+    expect(syncArchOptions.map((opt) => opt.value)).toEqual(['all', 'amd64', 'arm64'])
+  })
+
+  it('重试中与已跳过状态有对应文案', () => {
+    expect(getSyncStatusText('retrying')).toBe('重试中')
+    expect(getSyncStatusText('skipped')).toBe('已跳过')
   })
 })

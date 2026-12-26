@@ -35,7 +35,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 	}
 	if err := db.AutoMigrate(
 		&models.Permission{}, &models.Role{},
-		&models.ImageSyncRecord{}, &models.SyncTask{}, &models.SystemConfig{},
+		&models.ImageSyncRecord{}, &models.SyncTask{}, &models.SyncTaskLog{}, &models.SystemConfig{},
 		&models.User{}, &models.LoginLog{},
 		&models.AcrRegistry{}, &models.AcrRepository{},
 	); err != nil {

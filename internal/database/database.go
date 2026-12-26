@@ -175,6 +175,7 @@ func AutoMigrate() error {
 	err := DB.AutoMigrate(
 		&models.ImageSyncRecord{},
 		&models.SyncTask{},
+		&models.SyncTaskLog{},
 		&models.SystemConfig{},
 		&models.User{},
 		&models.LoginLog{},

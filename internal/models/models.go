@@ -71,6 +71,10 @@ type ImageSyncRecord struct {
 	AcrRegistryID  uint           `json:"acr_registry_id" gorm:"index"`                                                                                      // 关联的ACR配置ID
 	OriginalInput  string         `json:"original_input" gorm:"type:varchar(600)"`                                                                           // 保存用户原始输入格式，用于追溯
 	InputOrder     int            `json:"input_order" gorm:"default:0;index"`                                                                                // 原始输入顺序，用于批量处理时保持顺序
+	Engine         string         `json:"engine" gorm:"type:varchar(32);default:'github_actions'"`                                                           // 同步执行方式，冗余自任务，便于列表按引擎展示
+	SyncMode       string         `json:"sync_mode" gorm:"type:varchar(32);default:''"`                                                                     // 接口同步的目标路径模式，冗余自任务
+	IrsTaskID      int64          `json:"irs_task_id" gorm:"type:bigint;default:0"`                                                                         // images-repo-sync 侧的任务 ID（接口同步引擎使用）
+	IrsItemID      int64          `json:"irs_item_id" gorm:"type:bigint;default:0"`                                                                         // images-repo-sync 侧的明细 ID（接口同步引擎使用）
 	SyncStatus     string         `json:"sync_status" gorm:"type:enum('pending','syncing','success','failed','retrying','skipped');default:'pending';index"` // 同步状态，建立索引以提高状态查询性能
 	ErrorMessage   string         `json:"error_message" gorm:"type:text"`                                                                                    // 错误信息，支持长文本存储
 	Description    string         `json:"description" gorm:"type:varchar(500)"`                                                                              // 同步说明，描述同步目的和用途
@@ -133,6 +137,10 @@ type SyncTask struct {
 	CompletedImages int            `json:"completed_images" gorm:"default:0"`              // 已完成镜像数量
 	FailedImages    int            `json:"failed_images" gorm:"default:0"`                 // 失败镜像数量
 	Progress        float64        `json:"progress" gorm:"type:decimal(5,2);default:0.00"` // 任务进度百分比（0.00-100.00）
+	Engine          string         `json:"engine" gorm:"type:varchar(32);default:'github_actions'"` // 同步执行方式，见 SyncEngine* 常量
+	SyncMode        string         `json:"sync_mode" gorm:"type:varchar(32);default:''"`     // 接口同步的目标路径模式，见 SyncMode* 常量
+	Arch            string         `json:"arch" gorm:"type:varchar(16);default:''"`          // 接口同步的架构：amd64 / arm64 / all
+	IrsTaskID       int64          `json:"irs_task_id" gorm:"type:bigint;default:0"`        // images-repo-sync 侧最近一次任务 ID
 	CreatedAt       time.Time      `json:"created_at" gorm:"index"`                        // 创建时间，建立索引以提高时间范围查询性能
 	UpdatedAt       time.Time      `json:"updated_at"`                                     // 更新时间
 	DeletedAt       gorm.DeletedAt `json:"-" gorm:"index"`                                 // 软删除时间，建立索引以提高软删除查询性能
@@ -203,9 +211,34 @@ type LoginLog struct {
 	CreatedAt time.Time `json:"created_at" gorm:"index"`
 }
 
+// SyncTaskLog 同步任务日志数据模型
+//
+// 保存接口同步（images-repo-sync）引擎在任务执行期间通过 SSE 收到的逐行日志。
+// images-repo-sync 不持久化日志，任务结束后内存历史即被清除，因此平台必须在
+// 任务运行期间订阅事件流并落库，才能在事后查看。
+//
+// 字段说明：
+//   - TaskID: 平台侧任务 ID
+//   - IrsTaskID: 产生该批日志的 images-repo-sync 任务 ID（重试会产生新的任务）
+//   - Seq: 批次内的事件序号，前端按其增量拉取
+type SyncTaskLog struct {
+	ID        int64     `json:"id" gorm:"primaryKey"`
+	TaskID    string    `json:"task_id" gorm:"type:varchar(100);not null;index"`
+	IrsTaskID int64     `json:"irs_task_id" gorm:"type:bigint;not null;default:0"`
+	Seq       int       `json:"seq" gorm:"not null;default:0"`
+	Time      time.Time `json:"time"`
+	Event     string    `json:"event" gorm:"type:varchar(32);not null;default:''"`
+	ItemID    int64     `json:"item_id" gorm:"type:bigint;not null;default:0"`
+	SourceRef string    `json:"source_ref" gorm:"type:varchar(500)"`
+	TargetRef string    `json:"target_ref" gorm:"type:varchar(500)"`
+	Message   string    `json:"message" gorm:"type:text"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // TableName 设置数据库表名
 func (ImageSyncRecord) TableName() string { return "image_sync_records" }
 func (SyncTask) TableName() string        { return "sync_tasks" }
+func (SyncTaskLog) TableName() string     { return "sync_task_logs" }
 func (SystemConfig) TableName() string    { return "system_configs" }
 func (User) TableName() string            { return "users" }
 func (LoginLog) TableName() string        { return "login_logs" }
@@ -280,6 +313,61 @@ const (
 	TaskStatusPaused         = "paused"          // 暂停执行
 )
 
+// SyncEngine 同步执行方式（引擎）常量
+//
+//   - github_actions: 通过 GitHub Actions 工作流同步（默认）
+//   - images_repo_sync: 调用 images-repo-sync 服务接口同步
+const (
+	SyncEngineGitHubActions  = "github_actions"
+	SyncEngineImagesRepoSync = "images_repo_sync"
+)
+
+// SyncMode 接口同步的目标路径模式常量
+//
+// 取值与 images-repo-sync 的 mode 字段一致：
+//   - flat: 单一项目(扁平)，<目标仓库>/<项目>/<镜像名>:<tag>
+//   - preserve_path: 保持源项目路径，<目标仓库>/<项目>/<源完整路径>:<tag>
+//   - replace_host: 仅替换仓库地址，<目标仓库>/<源完整路径>:<tag>
+const (
+	SyncModeFlat         = "flat"
+	SyncModePreservePath = "preserve_path"
+	SyncModeReplaceHost  = "replace_host"
+)
+
+// IsValidSyncEngine 判断同步执行方式是否合法（空值视为默认的 GitHub Actions）
+func IsValidSyncEngine(engine string) bool {
+	switch engine {
+	case "", SyncEngineGitHubActions, SyncEngineImagesRepoSync:
+		return true
+	}
+	return false
+}
+
+// IsValidSyncMode 判断接口同步的目标路径模式是否合法
+func IsValidSyncMode(mode string) bool {
+	switch mode {
+	case SyncModeFlat, SyncModePreservePath, SyncModeReplaceHost:
+		return true
+	}
+	return false
+}
+
+// 接口同步支持的架构取值
+const (
+	SyncArchAll   = "all"
+	SyncArchAMD64 = "amd64"
+	SyncArchARM64 = "arm64"
+)
+
+// IsValidSyncArch 判断接口同步的架构取值是否合法（空值表示使用默认架构）
+func IsValidSyncArch(arch string) bool {
+	switch arch {
+	case "", SyncArchAll, SyncArchAMD64, SyncArchARM64:
+		return true
+	}
+	return false
+}
+
 // API请求响应模型定义
 //
 // 以下结构体定义了系统API的请求和响应格式，提供了完整的数据传输对象（DTO）。
@@ -319,9 +407,11 @@ type ImageRequest struct {
 //   - 基础的同步功能
 type SyncRequest struct {
 	Images        []string `json:"images" binding:"required"` // 镜像列表，必填字段
-	Architecture  string   `json:"architecture"`              // 目标架构，可选
+	Architecture  string   `json:"architecture"`              // 目标架构，可选（接口同步引擎取 amd64/arm64/all）
 	Description   string   `json:"description"`               // 任务描述，可选
 	AcrRegistryID uint     `json:"acr_registry_id"`           // ACR配置ID，0表示使用默认配置
+	Engine        string   `json:"engine"`                    // 同步执行方式，空表示 github_actions
+	SyncMode      string   `json:"sync_mode"`                 // 接口同步的目标路径模式，engine 为 images_repo_sync 时必填
 }
 
 // BatchSyncRequest 批量镜像同步请求
@@ -346,6 +436,9 @@ type BatchSyncRequest struct {
 	Images        []ImageSyncItem `json:"images" binding:"required"` // 镜像同步项列表，必填
 	MaxConcurrent int             `json:"max_concurrent"`            // 最大并发数；0 或未传由服务端按配置填充
 	AcrRegistryID uint            `json:"acr_registry_id"`           // ACR配置ID，0表示使用默认配置
+	Engine        string          `json:"engine"`                    // 同步执行方式，空表示 github_actions
+	SyncMode      string          `json:"sync_mode"`                 // 接口同步的目标路径模式，engine 为 images_repo_sync 时必填
+	Architecture  string          `json:"architecture"`              // 任务级架构（接口同步引擎使用），可选
 }
 
 // CheckAcrRequest 批量检查镜像与 ACR 归属冲突

@@ -114,6 +114,28 @@ type submitRequest struct {
 	Architecture  string   `json:"architecture,omitempty"`
 	Description   string   `json:"description,omitempty"`
 	AcrRegistryID uint     `json:"acr_registry_id,omitempty"`
+	Engine        string   `json:"engine,omitempty"`   // 同步方式：github_actions（默认）/ images_repo_sync
+	SyncMode      string   `json:"sync_mode,omitempty"` // 接口同步的目标路径模式：flat / preserve_path / replace_host
+}
+
+// syncLogsResponse GET /sync/logs/:taskId 的响应
+type syncLogsResponse struct {
+	Status  string    `json:"status"`
+	TaskID  string    `json:"task_id"`
+	Lines   []syncLog `json:"lines"`
+	LastID  int64     `json:"last_id"`
+	HasMore bool      `json:"has_more"`
+}
+
+// syncLog 接口同步任务的一行日志
+type syncLog struct {
+	ID        int64     `json:"id"`
+	Seq       int       `json:"seq"`
+	Time      time.Time `json:"time"`
+	Event     string    `json:"event"`
+	SourceRef string    `json:"source_ref"`
+	TargetRef string    `json:"target_ref"`
+	Message   string    `json:"message"`
 }
 
 // batchImageItem 批量同步中的单个镜像项
@@ -128,6 +150,8 @@ type batchRequest struct {
 	Images        []batchImageItem `json:"images"`
 	MaxConcurrent int              `json:"max_concurrent,omitempty"`
 	AcrRegistryID uint             `json:"acr_registry_id,omitempty"`
+	Engine        string           `json:"engine,omitempty"`
+	SyncMode      string           `json:"sync_mode,omitempty"`
 }
 
 // syncStatusResponse GET /sync/status/:taskId 的响应
@@ -141,6 +165,11 @@ type syncStatusResponse struct {
 	GitHubActionURL string     `json:"github_action_url"`
 	GitHubRunID     string     `json:"github_run_id"`
 	CommitSHA       string     `json:"commit_sha"`
+	Engine          string     `json:"engine"`
+	SyncMode        string     `json:"sync_mode"`
+	IrsTaskID       int64      `json:"irs_task_id"`
+	IrsTaskURL      string     `json:"irs_task_url"`
+	LogCount        int64      `json:"log_count"`
 	ErrorMessage    string     `json:"error_message"`
 	Description     string     `json:"description"`
 	StartedAt       *time.Time `json:"started_at"`

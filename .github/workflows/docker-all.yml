@@ -2,11 +2,15 @@
 # Docker镜像同步平台 - All-in-One 镜像流水线 (前后端合一)
 # ============================================================================
 #
-# 构建 deploy/docker-all/Dockerfile-all（前端 + 后端 + Nginx 单镜像），
+# 构建 deploy/docker-all/Dockerfile-all（前端 + 后端 + Nginx 单镜像，内含 dsync CLI），
 # 产出多架构 OCI 镜像（linux/amd64 + linux/arm64 manifest list），
 # 并推送至阿里云 ACR，tag 规则与 deploy/docker-all/Makefile 保持一致：
 #   - all-latest
 #   - all-<git describe --tags --always>   (如 all-V2.0.0 / all-<sha>)
+#
+# 镜像推送成功后，另行交叉编译 dsync CLI 的 6 平台产物，滚动覆盖发布到
+# GitHub Release「cli-latest」（与 cli-release.yml 的发布规则一致），
+# 使一次推送同时产出：服务镜像 + 可下载的 CLI。
 #
 # 所需 GitHub Secrets（Settings → Secrets and actions → Actions）：
 #   - ALIYUN_USERNAME  阿里云镜像仓库用户名
@@ -33,7 +37,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   # 与 deploy/docker-all/Makefile 保持一致（非敏感信息）
@@ -45,6 +49,9 @@ jobs:
   build-and-push:
     name: 构建并推送 All-in-One 镜像
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build_time: ${{ steps.version.outputs.build_time }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -65,7 +72,9 @@ jobs:
         id: version
         run: |
           VERSION=$(git describe --tags --always 2>/dev/null || echo "dev")
+          BUILD_TIME=$(date -u '+%Y-%m-%d_%H:%M:%S')
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
           echo "镜像版本: ${VERSION}"
 
       - name: 设置 QEMU（arm64 模拟）
@@ -96,6 +105,8 @@ jobs:
             GOPROXY=https://proxy.golang.org,direct
             GOSUMDB=sum.golang.org
             APK_MIRROR=dl-cdn.alpinelinux.org
+            VERSION=${{ steps.version.outputs.version }}
+            BUILD_TIME=${{ steps.version.outputs.build_time }}
           # 阿里云个人版 ACR 不支持 provenance/SBOM 附带的 OCI 空层
           # （application/vnd.oci.empty.v1+json 会被拒绝：unknown manifest class）
           provenance: false
@@ -111,3 +122,128 @@ jobs:
           echo "✅ 多架构镜像推送完成 (linux/amd64, linux/arm64)"
           echo "  ${{ env.ALIYUN_REGISTRY }}/${{ env.ALIYUN_NAMESPACE }}/${{ env.IMAGE_NAME }}:all-latest"
           echo "  ${{ env.ALIYUN_REGISTRY }}/${{ env.ALIYUN_NAMESPACE }}/${{ env.IMAGE_NAME }}:all-${{ steps.version.outputs.version }}"
+
+  # ---------------------------------------------------------------------------
+  # dsync CLI：镜像内已带 Linux 版本，这里再产出 6 平台独立二进制，
+  # 滚动覆盖发布到 Release「cli-latest」，供本机 / 服务器直接下载安装
+  # ---------------------------------------------------------------------------
+  cli:
+    name: 构建 dsync CLI (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 交叉编译
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p dist
+          OUT="dist/dsync-${GOOS}-${GOARCH}"
+          if [ "$GOOS" = "windows" ]; then OUT="${OUT}.exe"; fi
+          go build \
+            -ldflags "-s -w -X main.version=${{ needs.build-and-push.outputs.version }} -X main.buildTime=${{ needs.build-and-push.outputs.build_time }}" \
+            -trimpath \
+            -o "$OUT" \
+            ./cmd/dsync
+
+      - name: 打包并生成校验和
+        run: |
+          cd dist
+          NAME="dsync-${{ matrix.goos }}-${{ matrix.goarch }}"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            zip -q "${NAME}.zip" "${NAME}.exe"
+            sha256sum "${NAME}.zip" > "${NAME}.zip.sha256"
+          else
+            tar -czf "${NAME}.tar.gz" "${NAME}"
+            sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+          fi
+          ls -lh
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsync-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.tar.gz*
+            dist/*.zip*
+          retention-days: 14
+          if-no-files-found: error
+
+  cli-release:
+    name: 发布 dsync CLI
+    runs-on: ubuntu-latest
+    needs: cli
+    steps:
+      - name: 下载全部构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 生成汇总校验和
+        run: |
+          cd dist
+          cat *.sha256 > SHA256SUMS
+          ls -lh
+
+      - name: 覆盖发布到 cli-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: cli-latest
+          VERSION: ${{ needs.build-and-push.outputs.version }}
+          BUILD_TIME: ${{ needs.build-and-push.outputs.build_time }}
+        run: |
+          NOTES="dsync CLI 多平台构建产物（滚动覆盖发布，随 docker-all 流水线产出）。
+
+          来源：${GITHUB_SHA:0:7} / ${GITHUB_REF_NAME}
+          版本：${VERSION}（构建 ${BUILD_TIME}）
+
+          ## 安装
+
+          \`\`\`bash
+          curl -LO https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/dsync-linux-amd64.tar.gz
+          tar -xzf dsync-linux-amd64.tar.gz
+          sudo install -m 0755 dsync-linux-amd64 /usr/local/bin/dsync
+          dsync --help
+          \`\`\`
+
+          Windows：下载 dsync-windows-amd64.zip 解压，将 dsync-windows-amd64.exe 重命名为 dsync.exe 后放入 PATH。
+
+          完整使用说明见仓库 \`docs/dsync-cli.md\`。"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/*.sha256 dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --latest --notes "$NOTES" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" \
+              --title "dsync $TAG" \
+              --notes "$NOTES" \
+              --latest \
+              dist/*.tar.gz dist/*.zip dist/*.sha256 dist/SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY"
+          fi

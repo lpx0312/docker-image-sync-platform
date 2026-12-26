@@ -93,3 +93,8 @@ security:
     allowed_origins: ["http://localhost:3000"]
     allowed_methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
     allowed_headers: ["*"]
+
+# 接口同步（images-repo-sync）引擎运行参数。
+# 服务地址、账号、密码、Docker Hub 代理域名在 Web「系统配置 → 接口同步服务」中维护（存数据库）。
+images_repo_sync:
+  task_timeout_minutes: 180

@@ -16,10 +16,28 @@
       :rules="syncRules" 
       label-width="120px"
     >
+      <el-form-item label="同步方式">
+        <el-radio-group v-model="syncForm.engine" @change="handleEngineChange">
+          <el-radio value="github_actions">GitHub Actions</el-radio>
+          <el-tooltip
+            :disabled="engines.images_repo_sync?.available"
+            content="请先在「系统配置 → 接口同步服务」中配置服务地址与账号"
+            placement="top"
+          >
+            <el-radio value="images_repo_sync" :disabled="!engines.images_repo_sync?.available">
+              接口同步
+            </el-radio>
+          </el-tooltip>
+        </el-radio-group>
+        <div class="form-tip">
+          接口同步由内网 images-repo-sync 服务经 Docker Hub 代理拉取镜像并直接推送到目标仓库，速度更快；可查看逐行同步日志
+        </div>
+      </el-form-item>
+
       <el-form-item label="目标仓库">
         <el-select
           v-model="selectedAcrId"
-          placeholder="选择目标镜像仓库"
+          :placeholder="isIrsEngine ? '接口同步必须选择目标仓库' : '选择目标镜像仓库'"
           style="width: 100%"
           @change="handleAcrChange"
         >
@@ -32,6 +50,34 @@
           />
         </el-select>
       </el-form-item>
+
+      <template v-if="isIrsEngine">
+        <el-form-item label="同步类型" required>
+          <el-select v-model="syncForm.syncMode" placeholder="选择目标镜像的路径规则" style="width: 100%">
+            <el-option
+              v-for="opt in syncModeOptions"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            >
+              <span>{{ opt.label }}</span>
+              <span class="option-hint">{{ opt.hint }}</span>
+            </el-option>
+          </el-select>
+          <div v-if="irsModeWarning" class="irs-mode-warning">{{ irsModeWarning }}</div>
+        </el-form-item>
+
+        <el-form-item label="架构">
+          <el-select v-model="syncForm.arch" style="width: 100%">
+            <el-option
+              v-for="opt in syncArchOptions"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            />
+          </el-select>
+        </el-form-item>
+      </template>
 
       <div v-if="forceOverrideWarning" class="force-override-warning">
         {{ forceOverrideWarning }}
@@ -46,6 +92,9 @@
         />
         <div class="form-tip">
           支持Docker Hub、Quay.io等公共镜像仓库的镜像
+        </div>
+        <div v-if="isIrsEngine && targetPreview" class="form-tip target-preview">
+          预计目标地址：<span class="cell-mono">{{ targetPreview }}</span>
         </div>
       </el-form-item>
 
@@ -79,12 +128,13 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, RefreshLeft } from '@element-plus/icons-vue'
 import { useSyncStore } from '@/stores/sync'
 import { acrRegistryAPI, syncAPI } from '@/api'
 import { useDebouncedCallback } from '@/composables/useDebouncedCallback'
+import { syncModeOptions, syncArchOptions } from '@/utils/status'
 
 const emit = defineEmits(['success'])
 
@@ -97,10 +147,87 @@ const selectedAcrId = ref(null)
 const currentAffinity = ref(null)
 const userChangedAcr = ref(false)
 
+// 可用的同步方式：images_repo_sync 需要先在系统配置中配置服务地址与账号
+const engines = ref({ github_actions: { available: true }, images_repo_sync: { available: false } })
+const targetPreview = ref('')
+
 
 const syncForm = reactive({
   sourceImage: '',
-  description: ''
+  description: '',
+  engine: 'github_actions',
+  syncMode: 'flat',
+  arch: 'all'
+})
+
+const isIrsEngine = computed(() => syncForm.engine === 'images_repo_sync')
+
+const selectedAcrRegistryType = computed(() => {
+  const acr = acrList.value.find(item => item.id === selectedAcrId.value)
+  return acr?.registry_type || ''
+})
+
+// 阿里云 ACR 的仓库名称不支持 /（嵌套路径）；保持源项目路径 / 仅替换仓库地址会生成
+// 多级仓库名（如 lpx03/library/nginx），推送时会被 ACR 拒绝（requested access to the resource is denied）
+const irsModeWarning = computed(() => {
+  if (!isIrsEngine.value || syncForm.syncMode === 'flat' || selectedAcrRegistryType.value !== 'acr') {
+    return ''
+  }
+  const label = syncModeOptions.find(opt => opt.value === syncForm.syncMode)?.label || syncForm.syncMode
+  return `阿里云 ACR 不支持带 / 的多级仓库名，「${label}」模式生成的目标地址会被 ACR 拒绝；ACR 目标请使用「单一项目（扁平）」，或改用支持嵌套仓库名的目标仓库（如 Harbor）`
+})
+
+const loadEngines = async () => {
+  try {
+    const response = await syncAPI.getSyncEngines()
+    if (response?.status === 'success' && response.data) {
+      engines.value = {
+        github_actions: response.data.github_actions || { available: true },
+        images_repo_sync: response.data.images_repo_sync || { available: false }
+      }
+      // 默认架构跟随服务端配置
+      syncForm.arch = engines.value.images_repo_sync.default_arch || 'all'
+    }
+  } catch (error) {
+    console.error('加载同步方式失败:', error)
+  }
+}
+
+const handleEngineChange = () => {
+  targetPreview.value = ''
+  if (isIrsEngine.value && !selectedAcrId.value) {
+    const defaultAcr = acrList.value.find(item => item.is_default)
+    selectedAcrId.value = defaultAcr ? defaultAcr.id : null
+  }
+}
+
+const imagePattern = /^[a-zA-Z0-9._/-]+:[a-zA-Z0-9._-]+$/
+
+// 预计目标地址：交由服务端按同步类型计算，避免前后端规则不一致
+const loadTargetPreview = async () => {
+  const image = syncForm.sourceImage.trim()
+  if (!isIrsEngine.value || !image || !imagePattern.test(image) || !selectedAcrId.value || !syncForm.syncMode) {
+    targetPreview.value = ''
+    return
+  }
+  try {
+    const response = await syncAPI.getTargetPreview({
+      image,
+      mode: syncForm.syncMode,
+      acr_registry_id: selectedAcrId.value
+    })
+    targetPreview.value = response?.target_ref || ''
+  } catch (error) {
+    console.error('获取目标地址预览失败:', error)
+  }
+}
+
+const runTargetPreview = useDebouncedCallback(() => {
+  loadTargetPreview()
+}, 400)
+
+watch([() => syncForm.sourceImage, syncForm.syncMode, selectedAcrId], () => {
+  runTargetPreview()
 })
 
 const syncRules = {
@@ -224,6 +351,7 @@ const handleAcrChange = () => {
 
 onMounted(() => {
   loadAcrData()
+  loadEngines()
 })
 
 
@@ -243,14 +371,28 @@ const submitSync = async () => {
       )
     }
     
+    if (isIrsEngine.value && !selectedAcrId.value) {
+      ElMessage.warning('接口同步必须选择目标仓库')
+      return
+    }
+    if (isIrsEngine.value && !syncForm.syncMode) {
+      ElMessage.warning('请选择同步类型')
+      return
+    }
+
     const syncData = {
       images: [syncForm.sourceImage],
       description: syncForm.description,
       acr_registry_id: selectedAcrId.value
     }
+    if (isIrsEngine.value) {
+      syncData.engine = syncForm.engine
+      syncData.sync_mode = syncForm.syncMode
+      syncData.architecture = syncForm.arch
+    }
     
     await syncStore.submitSync(syncData)
-    ElMessage.success('同步任务已提交')
+    ElMessage.success(isIrsEngine.value ? '接口同步任务已提交' : '同步任务已提交')
     emit('success', syncStore.currentTask)
   } catch (error) {
     if (error === 'cancel' || error?.message === 'cancel') {
@@ -268,8 +410,12 @@ const resetForm = () => {
   syncFormRef.value.resetFields()
   Object.assign(syncForm, {
     sourceImage: '',
-    description: ''
+    description: '',
+    engine: 'github_actions',
+    syncMode: 'flat',
+    arch: engines.value.images_repo_sync?.default_arch || 'all'
   })
+  targetPreview.value = ''
   userChangedAcr.value = false
   currentAffinity.value = null
   const defaultAcr = acrList.value.find(item => item.is_default)
@@ -286,6 +432,28 @@ const resetForm = () => {
   font-size: 12px;
   color: #909399;
   margin-top: 4px;
+}
+
+.target-preview {
+  color: #606266;
+}
+
+.irs-mode-warning {
+  color: #e6a23c;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 4px;
+}
+
+.cell-mono {
+  font-family: Consolas, Monaco, 'Courier New', monospace;
+}
+
+.option-hint {
+  float: right;
+  font-size: 12px;
+  color: #909399;
+  margin-left: 16px;
 }
 
 .force-override-warning {

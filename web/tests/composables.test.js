@@ -4,6 +4,12 @@ import { defineComponent, ref, nextTick } from 'vue'
 import { useDebouncedCallback } from '@/composables/useDebouncedCallback'
 import { useDialogModel } from '@/composables/useDialogModel'
 import { useResultReport } from '@/composables/useResultReport'
+import { useSyncLogs } from '@/composables/useSyncLogs'
+import { syncAPI } from '@/api'
+
+vi.mock('@/api', () => ({
+  syncAPI: { getSyncLogs: vi.fn() }
+}))
 
 enableAutoUnmount(afterEach)
 
@@ -155,5 +161,96 @@ describe('useResultReport', () => {
   it('未配置 cancelText 时 openReport 返回 undefined', () => {
     const { openReport } = useResultReport()
     expect(openReport({ title: 'x' })).toBeUndefined()
+  })
+})
+
+describe('useSyncLogs', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    syncAPI.getSyncLogs.mockReset()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  function mountLogs(options) {
+    let result
+    const Comp = defineComponent({
+      setup() {
+        result = useSyncLogs(options)
+        return () => null
+      }
+    })
+    mount(Comp)
+    return result
+  }
+
+  it('refresh 整表拉取并记录 last_id', async () => {
+    syncAPI.getSyncLogs.mockResolvedValue({ status: 'success', lines: [{ id: 1 }, { id: 2 }], last_id: 2, has_more: false })
+    const logs = mountLogs()
+    logs.taskId.value = 't1'
+    await logs.refresh()
+    expect(syncAPI.getSyncLogs).toHaveBeenCalledWith('t1', { after_id: 0, limit: 500 })
+    expect(logs.lines.value).toHaveLength(2)
+    expect(logs.lastId.value).toBe(2)
+    expect(logs.error.value).toBeNull()
+  })
+
+  it('has_more 时按 last_id 翻页拉齐', async () => {
+    syncAPI.getSyncLogs
+      .mockResolvedValueOnce({ status: 'success', lines: [{ id: 3 }], last_id: 3, has_more: true })
+      .mockResolvedValueOnce({ status: 'success', lines: [{ id: 4 }], last_id: 4, has_more: false })
+    const logs = mountLogs()
+    logs.taskId.value = 't1'
+    await logs.refresh()
+    expect(syncAPI.getSyncLogs).toHaveBeenCalledTimes(2)
+    expect(syncAPI.getSyncLogs).toHaveBeenLastCalledWith('t1', { after_id: 3, limit: 500 })
+    expect(logs.lines.value.map((l) => l.id)).toEqual([3, 4])
+  })
+
+  it('请求失败时记录 error 且不清空已有日志', async () => {
+    syncAPI.getSyncLogs
+      .mockResolvedValueOnce({ status: 'success', lines: [{ id: 1 }], last_id: 1, has_more: false })
+      .mockRejectedValueOnce(new Error('boom'))
+    const logs = mountLogs()
+    logs.taskId.value = 't1'
+    await logs.refresh()
+    await logs.refresh()
+    expect(logs.lines.value).toHaveLength(1)
+    expect(logs.error.value).toBeInstanceOf(Error)
+  })
+
+  it('start 后按间隔轮询，任务结束后再刷新一次并停止', async () => {
+    syncAPI.getSyncLogs.mockResolvedValue({ status: 'success', lines: [], last_id: 0, has_more: false })
+    let done = false
+    const logs = mountLogs({ interval: 1000 })
+    logs.start('t1', { isDone: () => done })
+    expect(syncAPI.getSyncLogs).toHaveBeenCalledTimes(1)
+    expect(logs.polling.value).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(syncAPI.getSyncLogs).toHaveBeenCalledTimes(2)
+
+    done = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(syncAPI.getSyncLogs).toHaveBeenCalledTimes(3)
+    expect(logs.polling.value).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(syncAPI.getSyncLogs).toHaveBeenCalledTimes(3)
+    expect(logs.taskId.value).toBe('t1')
+  })
+
+  it('stop 清空日志并停止轮询', async () => {
+    syncAPI.getSyncLogs.mockResolvedValue({ status: 'success', lines: [{ id: 1 }], last_id: 1, has_more: false })
+    const logs = mountLogs({ interval: 1000 })
+    logs.start('t1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(logs.lines.value).toHaveLength(1)
+
+    logs.stop()
+    expect(logs.lines.value).toHaveLength(0)
+    expect(logs.taskId.value).toBeNull()
+    expect(logs.polling.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(syncAPI.getSyncLogs).toHaveBeenCalledTimes(1)
   })
 })

@@ -9,12 +9,30 @@
       :rules="batchRules" 
       label-width="120px"
     >
+      <el-form-item label="同步方式">
+        <el-radio-group v-model="batchForm.engine" @change="handleEngineChange">
+          <el-radio value="github_actions">GitHub Actions</el-radio>
+          <el-tooltip
+            :disabled="engines.images_repo_sync?.available"
+            content="请先在「系统配置 → 接口同步服务」中配置服务地址与账号"
+            placement="top"
+          >
+            <el-radio value="images_repo_sync" :disabled="!engines.images_repo_sync?.available">
+              接口同步
+            </el-radio>
+          </el-tooltip>
+        </el-radio-group>
+        <div v-if="isIrsEngine" class="form-tip">
+          接口同步会把全部镜像作为一个任务交给内网服务，需指定统一的 target 仓库；不支持修改标签，架构需保持一致
+        </div>
+      </el-form-item>
+
       <el-form-item label="目标仓库">
         <el-select
           v-model="selectedAcrId"
-          placeholder="选择目标镜像仓库"
+          :placeholder="isIrsEngine ? '接口同步必须选择目标仓库' : '选择目标镜像仓库'"
           style="width: 100%"
-          :disabled="isMultiImage"
+          :disabled="isMultiImage && !isIrsEngine"
           @change="handleAcrChange"
         >
           <el-option
@@ -27,9 +45,37 @@
         </el-select>
       </el-form-item>
 
-      <div v-if="isMultiImage" class="multi-acr-hint">
+      <div v-if="isMultiImage && !isIrsEngine" class="multi-acr-hint">
         同步多个镜像时目标仓库将自动选择，无法进行手动调整
       </div>
+
+      <template v-if="isIrsEngine">
+        <el-form-item label="同步类型" required>
+          <el-select v-model="batchForm.syncMode" placeholder="选择目标镜像的路径规则" style="width: 100%">
+            <el-option
+              v-for="opt in syncModeOptions"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            >
+              <span>{{ opt.label }}</span>
+              <span class="option-hint">{{ opt.hint }}</span>
+            </el-option>
+          </el-select>
+          <div v-if="irsModeWarning" class="irs-mode-warning">{{ irsModeWarning }}</div>
+        </el-form-item>
+
+        <el-form-item label="架构">
+          <el-select v-model="batchForm.arch" style="width: 100%">
+            <el-option
+              v-for="opt in syncArchOptions"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            />
+          </el-select>
+        </el-form-item>
+      </template>
 
       <div v-else-if="forceOverrideWarning" class="force-override-warning">
         {{ forceOverrideWarning }}
@@ -156,6 +202,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, RefreshLeft } from '@element-plus/icons-vue'
 import { syncAPI, acrRegistryAPI } from '@/api'
 import { useDebouncedCallback } from '@/composables/useDebouncedCallback'
+import { syncModeOptions, syncArchOptions } from '@/utils/status'
 
 const emit = defineEmits(['success'])
 
@@ -170,9 +217,54 @@ const quotaMap = ref({})
 const currentAffinity = ref(null)
 const userChangedAcr = ref(false)
 
+// 可用的同步方式：images_repo_sync 需要先在系统配置中配置服务地址与账号
+const engines = ref({ github_actions: { available: true }, images_repo_sync: { available: false } })
+
 const batchForm = reactive({
-  description: ''
+  description: '',
+  engine: 'github_actions',
+  syncMode: 'flat',
+  arch: 'all'
 })
+
+const isIrsEngine = computed(() => batchForm.engine === 'images_repo_sync')
+
+const selectedAcrRegistryType = computed(() => {
+  const acr = acrList.value.find(item => item.id === selectedAcrId.value)
+  return acr?.registry_type || ''
+})
+
+// 阿里云 ACR 的仓库名称不支持 /（嵌套路径）；保持源项目路径 / 仅替换仓库地址会生成
+// 多级仓库名（如 lpx03/library/nginx），推送时会被 ACR 拒绝（requested access to the resource is denied）
+const irsModeWarning = computed(() => {
+  if (!isIrsEngine.value || batchForm.syncMode === 'flat' || selectedAcrRegistryType.value !== 'acr') {
+    return ''
+  }
+  const label = syncModeOptions.find(opt => opt.value === batchForm.syncMode)?.label || batchForm.syncMode
+  return `阿里云 ACR 不支持带 / 的多级仓库名，「${label}」模式生成的目标地址会被 ACR 拒绝；ACR 目标请使用「单一项目（扁平）」，或改用支持嵌套仓库名的目标仓库（如 Harbor）`
+})
+
+const loadEngines = async () => {
+  try {
+    const response = await syncAPI.getSyncEngines()
+    if (response?.status === 'success' && response.data) {
+      engines.value = {
+        github_actions: response.data.github_actions || { available: true },
+        images_repo_sync: response.data.images_repo_sync || { available: false }
+      }
+      batchForm.arch = engines.value.images_repo_sync.default_arch || 'all'
+    }
+  } catch (error) {
+    console.error('加载同步方式失败:', error)
+  }
+}
+
+const handleEngineChange = () => {
+  if (isIrsEngine.value && !selectedAcrId.value) {
+    const defaultAcr = acrList.value.find(item => item.is_default)
+    selectedAcrId.value = defaultAcr ? defaultAcr.id : null
+  }
+}
 
 const imageInput = ref('')
 const parsedImages = ref([])
@@ -298,6 +390,7 @@ const handleAcrChange = () => {
 
 onMounted(async () => {
   await loadAcrData()
+  loadEngines()
 })
 
 const getInputPlaceholder = () =>
@@ -482,19 +575,34 @@ const submitBatchSync = async () => {
       return
     }
 
+    if (isIrsEngine.value && !selectedAcrId.value) {
+      ElMessage.warning('接口同步必须选择目标仓库')
+      return
+    }
+    if (isIrsEngine.value && !batchForm.syncMode) {
+      ElMessage.warning('请选择同步类型')
+      return
+    }
+
     await confirmRiskIfNeeded()
 
     loading.value = true
 
+    // 接口同步一个任务对应一个目标仓库，多镜像时也使用所选仓库而非自动归属
     const batchData = {
       images: buildBatchImageItems(),
       max_concurrent: 0,
-      acr_registry_id: isMultiImage.value ? 0 : selectedAcrId.value
+      acr_registry_id: isMultiImage.value && !isIrsEngine.value ? 0 : selectedAcrId.value
+    }
+    if (isIrsEngine.value) {
+      batchData.engine = batchForm.engine
+      batchData.sync_mode = batchForm.syncMode
+      batchData.architecture = batchForm.arch
     }
 
     const response = await syncAPI.submitBatchSync(batchData)
     
-    ElMessage.success('批量同步任务已提交')
+    ElMessage.success(isIrsEngine.value ? '接口同步任务已提交' : '批量同步任务已提交')
     emit('success', response)
     resetForm()
     
@@ -552,7 +660,10 @@ const submitMockBatchSync = async () => {
 const resetForm = () => {
   batchFormRef.value?.resetFields()
   Object.assign(batchForm, {
-    description: ''
+    description: '',
+    engine: 'github_actions',
+    syncMode: 'flat',
+    arch: engines.value.images_repo_sync?.default_arch || 'all'
   })
   doClearImages()
   inputMode.value = 'manual'
@@ -641,6 +752,20 @@ const resetForm = () => {
   color: #909399;
   font-size: 13px;
   line-height: 1.5;
+}
+
+.option-hint {
+  float: right;
+  font-size: 12px;
+  color: #909399;
+  margin-left: 16px;
+}
+
+.irs-mode-warning {
+  color: #e6a23c;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 4px;
 }
 
 .force-override-warning {

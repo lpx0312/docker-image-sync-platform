@@ -172,6 +172,35 @@ export const syncAPI = {
    * @returns {Promise} 返回冲突检查结果
    */
   checkAcr: (data) => api.post('/sync/check-acr', data),
+
+  /**
+   * 获取可用的同步方式
+   *
+   * @returns {Promise} data.github_actions / data.images_repo_sync（available、docker_hub_proxy、default_arch）
+   */
+  getSyncEngines: () => api.get('/sync/engines'),
+
+  /**
+   * 预览接口同步的目标镜像地址
+   *
+   * @param {Object} params
+   * @param {string} params.image - 源镜像地址
+   * @param {string} params.mode - 同步类型 flat / preserve_path / replace_host
+   * @param {number} params.acr_registry_id - 目标仓库 ID
+   * @returns {Promise} 返回 target_ref
+   */
+  getTargetPreview: (params) => api.get('/sync/target-preview', { params }),
+
+  /**
+   * 获取同步任务日志（仅接口同步任务有日志）
+   *
+   * @param {string} taskId - 任务ID
+   * @param {Object} [params]
+   * @param {number} [params.after_id] - 增量拉取：上一次返回的 last_id
+   * @param {number} [params.limit] - 单次最多返回条数
+   * @returns {Promise} 返回 { lines, last_id, has_more }
+   */
+  getSyncLogs: (taskId, params) => api.get(`/sync/logs/${taskId}`, { params }),
 }
 
 /**
@@ -482,7 +511,34 @@ export const systemAPI = {
    * 
    * @returns {Promise} 返回配置状态信息
    */
-  getConfigStatus: () => api.get('/config/status')
+  getConfigStatus: () => api.get('/config/status'),
+
+  // ====================================================================
+  // 接口同步服务（images-repo-sync）连接配置
+  // ====================================================================
+
+  /**
+   * 获取接口同步服务连接配置
+   *
+   * @returns {Promise} data: { base_url, username, password(*** 占位), docker_hub_proxy, default_arch, configured }
+   */
+  getImagesRepoSyncConfig: () => api.get('/config/images-repo-sync'),
+
+  /**
+   * 保存接口同步服务连接配置
+   *
+   * @param {Object} data - password 留空或 *** 表示不修改
+   * @returns {Promise} 保存结果
+   */
+  updateImagesRepoSyncConfig: (data) => api.put('/config/images-repo-sync', data),
+
+  /**
+   * 测试接口同步服务连接（健康检查 + 登录）
+   *
+   * @param {Object} data - 同保存接口；密码留空时使用已保存的密码
+   * @returns {Promise} 测试结果
+   */
+  testImagesRepoSyncConnection: (data) => api.post('/config/images-repo-sync/test', data)
 }
 
 /**

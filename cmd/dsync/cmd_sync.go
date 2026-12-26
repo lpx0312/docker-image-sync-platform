@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -66,6 +67,8 @@ var syncCmd = &cobra.Command{
   dsync sync ghcr.io/prometheus/prometheus:v2.50.0 --acr my-ns
   dsync sync k8s.gcr.io/pause:3.9 --target-tag 3.9-amd64 --arch amd64
   dsync sync nginx:1.25 --no-wait          # 只拿 task-id
+  dsync sync nginx:1.25 --engine images_repo_sync --mode flat --acr my-ns
+                                           # 接口同步：由内网 images-repo-sync 服务同步并查看日志
 
 提交前自动查重（--force 跳过）：
   - 仓库已归属其他 ACR 时拦截
@@ -80,6 +83,24 @@ var syncCmd = &cobra.Command{
 		desc, _ := cmd.Flags().GetString("desc")
 		force, _ := cmd.Flags().GetBool("force")
 		noWait, _ := cmd.Flags().GetBool("no-wait")
+		engine, _ := cmd.Flags().GetString("engine")
+		mode, _ := cmd.Flags().GetString("mode")
+
+		// 接口同步：一个任务对应一个显式指定的目标仓库，且必须给出同步类型
+		engine, err := normalizeEngineFlag(engine)
+		if err != nil {
+			return err
+		}
+		if engine == "images_repo_sync" {
+			if ns == "" {
+				return fmt.Errorf("接口同步必须用 --acr 指定目标仓库")
+			}
+			if !isValidSyncMode(mode) {
+				return fmt.Errorf("接口同步必须用 --mode 指定同步类型（flat / preserve_path / replace_host）")
+			}
+		} else if mode != "" {
+			return fmt.Errorf("--mode 仅在 --engine images_repo_sync 时使用")
+		}
 
 		client := newClient()
 
@@ -134,6 +155,8 @@ var syncCmd = &cobra.Command{
 				Architecture:  arch,
 				Description:   desc,
 				AcrRegistryID: effective.ID,
+				Engine:        engine,
+				SyncMode:      mode,
 			}
 			if err := client.postSyncLimited("/sync/submit", req, &submitted); err != nil {
 				return err
@@ -146,6 +169,8 @@ var syncCmd = &cobra.Command{
 					Architecture: arch,
 				}},
 				AcrRegistryID: effective.ID,
+				Engine:        engine,
+				SyncMode:      mode,
 			}
 			if err := client.postSyncLimited("/sync/batch", req, &submitted); err != nil {
 				return err
@@ -202,6 +227,25 @@ func runDedupCheck(client *Client, image, targetTag string, effective *AcrRegist
 }
 
 // isTerminalTaskStatus 任务级终态
+// normalizeEngineFlag 规范化 --engine 取值：空值为默认的 GitHub Actions，irs 为简写
+func normalizeEngineFlag(engine string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "", "github_actions":
+		return "github_actions", nil
+	case "images_repo_sync", "irs":
+		return "images_repo_sync", nil
+	}
+	return "", fmt.Errorf("不支持的 --engine 取值: %s（可选 github_actions / images_repo_sync）", engine)
+}
+
+func isValidSyncMode(mode string) bool {
+	switch mode {
+	case "flat", "preserve_path", "replace_host":
+		return true
+	}
+	return false
+}
+
 func isTerminalTaskStatus(status string) bool {
 	switch status {
 	case "completed", "failed", "partial_success", "paused":
@@ -298,5 +342,7 @@ func init() {
 	syncCmd.Flags().String("desc", "", "任务描述")
 	syncCmd.Flags().Bool("force", false, "跳过提交前查重拦截")
 	syncCmd.Flags().Bool("no-wait", false, "提交后立即返回 task-id，不等待完成")
+	syncCmd.Flags().String("engine", "", "同步方式：github_actions（默认）/ images_repo_sync（可简写 irs）")
+	syncCmd.Flags().String("mode", "", "接口同步的同步类型：flat 单一项目(扁平) / preserve_path 保持源项目路径 / replace_host 仅替换仓库地址")
 	rootCmd.AddCommand(syncCmd)
 }

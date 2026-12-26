@@ -135,6 +135,9 @@ func run() error {
 		return err
 	}
 
+	// 接管重启前未结束的接口同步任务（重新订阅服务端事件流）
+	app.syncHandler.ResumeImagesRepoSyncTasks()
+
 	// ========================================================================
 	// 第三阶段：HTTP服务器和路由配置
 	// ========================================================================
@@ -339,6 +342,9 @@ func setupRouter(app *appServices) *gin.Engine {
 				syncGroup.GET("/history", app.syncHandler.GetSyncHistory)
 				syncGroup.GET("/suggest-acr", app.syncHandler.SuggestAcr)
 				syncGroup.POST("/check-acr", app.syncHandler.CheckAcr)
+				syncGroup.GET("/engines", app.syncHandler.GetSyncEngines)
+				syncGroup.GET("/target-preview", app.syncHandler.GetSyncTargetPreview)
+				syncGroup.GET("/logs/:taskId", app.syncHandler.GetSyncLogs)
 			}
 
 			images := protected.Group("/images")
@@ -433,6 +439,9 @@ func setupRouter(app *appServices) *gin.Engine {
 				configGroup.GET("/aliyun-db", app.configHandler.GetAliyunConfig)
 				configGroup.PUT("/aliyun-db", app.configHandler.UpdateAliyunConfig)
 				configGroup.POST("/aliyun/test", app.configHandler.TestAliyunConnection)
+				configGroup.GET("/images-repo-sync", app.configHandler.GetImagesRepoSyncConfig)
+				configGroup.PUT("/images-repo-sync", app.configHandler.UpdateImagesRepoSyncConfig)
+				configGroup.POST("/images-repo-sync/test", app.configHandler.TestImagesRepoSyncConnection)
 				configGroup.GET("/all", app.configHandler.GetAllConfigs)
 			}
 
