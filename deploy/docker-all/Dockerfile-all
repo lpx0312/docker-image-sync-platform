@@ -38,16 +38,11 @@ RUN npm run build
 # ================================
 # 阶段2: 后端构建
 # 固定在构建机架构运行，通过 GOARCH 交叉编译出目标架构（多架构支持）
-# 同时编译 dsync CLI（cmd/dsync），复用同一份依赖缓存与源码
 # ================================
 FROM --platform=$BUILDPLATFORM registry.cn-hangzhou.aliyuncs.com/lpx03/golang:1.26.1-alpine3.23 AS backend-builder
 
 # 目标架构由 buildx 自动注入（本地构建时为宿主架构）
 ARG TARGETARCH
-
-# 版本信息（注入 main 与 dsync 二进制，CI 通过 --build-arg 传入 git describe 结果）
-ARG VERSION=dev
-ARG BUILD_TIME=unknown
 
 # 依赖源（本地构建默认国内源，海外 CI 通过 --build-arg 传官方源）
 ARG GOPROXY=https://goproxy.cn,direct
@@ -83,12 +78,6 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -ldflags="-w -s" \
     -o main main.go
 
-# 构建 dsync CLI（与后端同架构；版本信息供 dsync --version 展示）
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
-    -trimpath \
-    -ldflags="-s -w -X main.version=${VERSION} -X main.buildTime=${BUILD_TIME}" \
-    -o dsync ./cmd/dsync
-
 # ================================
 # 阶段3: 最终运行环境
 # ================================
@@ -120,8 +109,6 @@ WORKDIR /app
 
 # 从后端构建阶段复制二进制文件和配置
 COPY --from=backend-builder /app/main ./
-# dsync CLI 放入 PATH，便于在容器内直接调用平台接口（docker exec docker-sync-all dsync ...）
-COPY --from=backend-builder /app/dsync /usr/local/bin/dsync
 #COPY --from=backend-builder /app/config.yaml ./
 #COPY --from=backend-builder /app/sql ./sql
 
@@ -136,7 +123,7 @@ COPY deploy/docker-all/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 
 # 设置权限：appuser 拥有应用目录，nginx 由 root 管理
 RUN chown -R appuser:appgroup /app && \
-    chmod +x /app/main /usr/local/bin/dsync && \
+    chmod +x /app/main && \
     chown -R appuser:appgroup /var/log/supervisor
 
 # 暴露端口

@@ -2,7 +2,7 @@
 # Docker镜像同步平台 - All-in-One 镜像流水线 (前后端合一)
 # ============================================================================
 #
-# 构建 deploy/docker-all/Dockerfile-all（前端 + 后端 + Nginx 单镜像，内含 dsync CLI），
+# 构建 deploy/docker-all/Dockerfile-all（前端 + 后端 + Nginx 单镜像），
 # 产出多架构 OCI 镜像（linux/amd64 + linux/arm64 manifest list），
 # 并推送至阿里云 ACR，tag 规则与 deploy/docker-all/Makefile 保持一致：
 #   - all-latest
@@ -109,8 +109,6 @@ jobs:
             GOPROXY=https://proxy.golang.org,direct
             GOSUMDB=sum.golang.org
             APK_MIRROR=dl-cdn.alpinelinux.org
-            VERSION=${{ steps.version.outputs.version }}
-            BUILD_TIME=${{ steps.version.outputs.build_time }}
           # 阿里云个人版 ACR 不支持 provenance/SBOM 附带的 OCI 空层
           # （application/vnd.oci.empty.v1+json 会被拒绝：unknown manifest class）
           provenance: false
@@ -128,8 +126,8 @@ jobs:
           echo "  ${{ env.ALIYUN_REGISTRY }}/${{ env.ALIYUN_NAMESPACE }}/${{ env.IMAGE_NAME }}:all-${{ steps.version.outputs.version }}"
 
   # ---------------------------------------------------------------------------
-  # dsync CLI：镜像内已带 Linux 版本，这里再产出 6 平台独立二进制，
-  # 滚动覆盖发布到 Release「cli-latest」，供本机 / 服务器直接下载安装
+  # dsync CLI：交叉编译 6 平台独立二进制，滚动覆盖发布到 Release「cli-latest」，
+  # 供本机 / 服务器直接下载安装（CLI 走平台 HTTP 接口，无需放进服务镜像）
   # ---------------------------------------------------------------------------
   cli:
     name: 构建 dsync CLI (${{ matrix.goos }}/${{ matrix.goarch }})
