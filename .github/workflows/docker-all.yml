@@ -94,6 +94,10 @@ jobs:
 
       - name: 构建并推送多架构镜像
         uses: docker/build-push-action@v6
+        env:
+          # 不上传「构建记录」(.dockerbuild) artifact：它默认随 type=gha 生成，
+          # 会混入 CLI 发布 job 的下载列表并占用存储；需要时可在本地构建分析
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: .
           file: deploy/docker-all/Dockerfile-all
@@ -199,9 +203,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: cli
     steps:
-      - name: 下载全部构建产物
+      - name: 下载全部 CLI 构建产物
         uses: actions/download-artifact@v4
         with:
+          pattern: dsync-*
           path: dist
           merge-multiple: true
 
