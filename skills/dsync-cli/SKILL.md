@@ -123,7 +123,9 @@ dsync sync bitnami/redis:7.0 --engine irs --mode preserve_path --acr lpx03      
 dsync sync bitnami/redis:7.0 --engine irs --mode replace_host  --acr lpx03         # 仅替换仓库地址：bitnami/redis:7.0
 ```
 
-- `--arch` 取 `all`（默认，与 Actions 方式一致）/ `amd64` / `arm64`。
+- `--arch` 取 `amd64arm64`（AMD64+ARM64，**默认**）/ `all` / `amd64` / `arm64`。
+  - `amd64arm64`：只保留 linux/amd64 与 linux/arm64，体积小，绝大多数 x86 / ARM 服务器够用。
+  - `all`：完整 manifest list 原样复制，含 386 / arm v7 / ppc64le / s390x 等冷门架构，体积大、耗时长；只有目标设备确实是这些冷门架构时才需要。
 - Docker Hub 官方镜像（如 `nginx`）在 `preserve_path` / `replace_host` 下目标路径会带 `library/`（如 `lpx03/library/nginx`），这是 images-repo-sync 的规则，交付地址时原样转述。
 - **阿里云 ACR 的目标只能用 `--mode flat`**：ACR 的仓库名称不支持 `/`（嵌套路径），`preserve_path` / `replace_host` 生成的 `lpx03/library/...` 会被 ACR 拒绝（`requested access to the resource is denied`）。这两种模式适用于支持嵌套仓库名的目标仓库（如 Harbor）。
 - 接口同步任务同样用 `task status <task-id> [--watch]` 跟踪；逐行日志用 `task logs <task-id> [--follow]`（GitHub Actions 方式的任务没有逐行日志）。

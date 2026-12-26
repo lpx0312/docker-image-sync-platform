@@ -93,7 +93,7 @@ func validateImagesRepoSyncRequest(engine, syncMode, arch string, acrRegistryID 
 		return "同步类型必须是 flat（单一项目）、preserve_path（保持源项目路径）或 replace_host（仅替换仓库地址）"
 	}
 	if !models.IsValidSyncArch(arch) {
-		return "架构只能是 all、amd64 或 arm64"
+		return "架构只能是 " + models.SyncArchHelp
 	}
 	return ""
 }
@@ -113,7 +113,7 @@ func validateImagesRepoSyncBatchItems(items []models.ImageSyncItem) string {
 		}
 		if item.Architecture != "" {
 			if !models.IsValidSyncArch(item.Architecture) {
-				return "架构只能是 all、amd64 或 arm64"
+				return "架构只能是 " + models.SyncArchHelp
 			}
 			archs[item.Architecture] = true
 		}
@@ -255,11 +255,15 @@ func (h *SyncHandler) runImagesRepoSyncTask(taskID string, task models.SyncTask,
 		return
 	}
 
-	// 3. 保存服务端任务 ID，按源地址把明细对应到平台记录并回写目标地址
+	// 3. 保存服务端任务 ID 与实际使用的架构（未指定时沿用配置的默认架构，回写便于事后查看），按源地址把明细对应到平台记录并回写目标地址
+	updates := map[string]interface{}{"irs_task_id": int64(irsTask.ID)}
+	if task.Arch == "" {
+		updates["arch"] = arch
+	}
 	if err := database.DB.Model(&models.SyncTask{}).
 		Where("task_id = ?", taskID).
-		Update("irs_task_id", int64(irsTask.ID)).Error; err != nil {
-		logger.Logger.Warn("保存接口同步任务 ID 失败", zap.String("task_id", taskID), zap.Error(err))
+		Updates(updates).Error; err != nil {
+		logger.Logger.Warn("保存接口同步任务信息失败", zap.String("task_id", taskID), zap.Error(err))
 	}
 	h.bindImagesRepoSyncItems(taskID, int64(irsTask.ID), irsTask, records, cfg.DockerHubProxy)
 

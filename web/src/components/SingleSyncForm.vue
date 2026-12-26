@@ -74,8 +74,12 @@
               :key="opt.value"
               :label="opt.label"
               :value="opt.value"
-            />
+            >
+              <span>{{ opt.label }}</span>
+              <span class="option-hint">{{ getSyncArchHint(opt.value) }}</span>
+            </el-option>
           </el-select>
+          <div class="form-tip">{{ getSyncArchHint(syncForm.arch) }}</div>
         </el-form-item>
       </template>
 
@@ -134,7 +138,7 @@ import { Upload, RefreshLeft } from '@element-plus/icons-vue'
 import { useSyncStore } from '@/stores/sync'
 import { acrRegistryAPI, syncAPI } from '@/api'
 import { useDebouncedCallback } from '@/composables/useDebouncedCallback'
-import { syncModeOptions, syncArchOptions } from '@/utils/status'
+import { syncModeOptions, syncArchOptions, getSyncArchHint } from '@/utils/status'
 
 const emit = defineEmits(['success'])
 
@@ -186,7 +190,7 @@ const loadEngines = async () => {
         images_repo_sync: response.data.images_repo_sync || { available: false }
       }
       // 默认架构跟随服务端配置
-      syncForm.arch = engines.value.images_repo_sync.default_arch || 'all'
+      syncForm.arch = engines.value.images_repo_sync.default_arch || 'amd64arm64'
     }
   } catch (error) {
     console.error('加载同步方式失败:', error)
@@ -413,7 +417,7 @@ const resetForm = () => {
     description: '',
     engine: 'github_actions',
     syncMode: 'flat',
-    arch: engines.value.images_repo_sync?.default_arch || 'all'
+    arch: engines.value.images_repo_sync?.default_arch || 'amd64arm64'
   })
   targetPreview.value = ''
   userChangedAcr.value = false

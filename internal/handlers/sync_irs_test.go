@@ -616,7 +616,7 @@ func TestSyncHandler_ImagesRepoSync_EnginesAndPreview(t *testing.T) {
 	irs, _ = data["images_repo_sync"].(map[string]any)
 	assert.Equal(t, true, irs["available"])
 	assert.Equal(t, "docker.1102345.xyz", irs["docker_hub_proxy"])
-	assert.Equal(t, "all", irs["default_arch"])
+	assert.Equal(t, services.ImagesRepoSyncDefaultArch, irs["default_arch"])
 
 	task := &models.SyncTask{TaskID: "link-task", Status: models.TaskStatusCompleted, Engine: models.SyncEngineImagesRepoSync, IrsTaskID: 42, TotalImages: 1}
 	require.NoError(t, db.Create(task).Error)
@@ -649,7 +649,7 @@ func TestConfigHandler_ImagesRepoSyncConfig(t *testing.T) {
 	_, m := hPerformJSON(t, r, http.MethodGet, "/config/images-repo-sync", "", nil)
 	data, _ := m["data"].(map[string]any)
 	assert.Equal(t, false, data["configured"])
-	assert.Equal(t, "all", data["default_arch"])
+	assert.Equal(t, services.ImagesRepoSyncDefaultArch, data["default_arch"])
 
 	// 缺少必填项
 	w, m := hPerformJSON(t, r, http.MethodPut, "/config/images-repo-sync", `{"base_url":"http://192.168.0.15:8081"}`, nil)
@@ -679,7 +679,7 @@ func TestConfigHandler_ImagesRepoSyncConfig(t *testing.T) {
 	got := cs.GetImagesRepoSyncConfig()
 	assert.Equal(t, "secret", got.Password)
 	assert.Equal(t, "", got.DockerHubProxy)
-	assert.Equal(t, "all", got.DefaultArch) // 未传时回落默认架构
+	assert.Equal(t, services.ImagesRepoSyncDefaultArch, got.DefaultArch) // 未传时回落默认架构
 }
 
 func TestConfigHandler_ImagesRepoSyncTestConnection(t *testing.T) {
@@ -761,4 +761,91 @@ func TestSyncHandler_ImagesRepoSync_SnapshotFirstSetsStartedAt(t *testing.T) {
 	require.NotNil(t, record.StartedAt, "快照路径也应回填 started_at")
 	assert.WithinDuration(t, startedAt, *record.StartedAt, time.Second)
 	assert.GreaterOrEqual(t, record.Duration, int64(25), "duration 应按 started_at 计算")
+}
+
+// 架构取值与 images-repo-sync 对齐：新增 amd64arm64（仅 linux/amd64 + linux/arm64）；
+// 未指定架构时默认取 amd64arm64；未同步该类型前平台会把它当非法值拒掉
+func TestSyncHandler_ImagesRepoSync_ArchAMD64ARM64(t *testing.T) {
+	h, db := syncSetup(t)
+	acrID := hSeedAcrRegistry(t, db, "127.0.0.1:1", "lpx03", true)
+	const sourceRef, targetRef = "docker.1102345.xyz/library/nginx:1.25", "127.0.0.1:1/lpx03/nginx:1.25"
+	fake := irsSingleFake(sourceRef, targetRef)
+	h.SetImagesRepoSyncClientFactory(func() (services.ImagesRepoSyncClient, services.ImagesRepoSyncConfig, error) {
+		return fake, fake.cfg, nil
+	})
+	r := irsRouter(h)
+
+	t.Run("显式指定 amd64arm64 原样透传给服务端", func(t *testing.T) {
+		taskID := irsSubmit(t, r, fmt.Sprintf(`{"images":["nginx:1.25"],"engine":"images_repo_sync","sync_mode":"flat","architecture":"amd64arm64","acr_registry_id":%d}`, acrID))
+		task := irsWaitTerminal(t, db, taskID)
+		require.Equal(t, models.TaskStatusCompleted, task.Status, task.ErrorMessage)
+		assert.Equal(t, models.SyncArchAMD64ARM64, task.Arch)
+
+		fake.mu.Lock()
+		reqs := append([]services.ImagesRepoSyncCreateTaskRequest(nil), fake.createReqs...)
+		fake.mu.Unlock()
+		require.NotEmpty(t, reqs)
+		assert.Equal(t, "amd64arm64", reqs[len(reqs)-1].Arch)
+	})
+
+	t.Run("批量任务逐条声明 amd64arm64 也可通过校验", func(t *testing.T) {
+		body := fmt.Sprintf(`{"images":[{"source_image":"nginx:1.25","architecture":"amd64arm64"},{"source_image":"redis:7","architecture":"amd64arm64"}],"engine":"images_repo_sync","sync_mode":"flat","acr_registry_id":%d}`, acrID)
+		w, m := hPerformJSON(t, r, http.MethodPost, "/sync/batch", body, nil)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		taskID, _ := m["task_id"].(string)
+		task := irsWaitTerminal(t, db, taskID)
+		assert.Equal(t, "amd64arm64", task.Arch)
+	})
+
+	t.Run("系统配置的默认架构可设为 amd64arm64，未指定架构的任务沿用它", func(t *testing.T) {
+		// 直接写库模拟「系统配置」页保存了默认架构；引擎读配置构造客户端
+		cs := services.NewConfigService(db, h.gitServiceFactory.GetEncryptionService(), hNewLogrus())
+		require.NoError(t, cs.SetImagesRepoSyncConfig(services.ImagesRepoSyncConfig{
+			BaseURL: "http://irs.test", Username: "u", Password: "p", DefaultArch: models.SyncArchAMD64ARM64,
+		}))
+		require.Equal(t, models.SyncArchAMD64ARM64, cs.GetImagesRepoSyncConfig().DefaultArch)
+
+		// 未注入 fake 时引擎会按库配置真实发请求，这里改用真实客户端 + httptest 验证透传值
+		var gotArch string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/api/auth/login" {
+				_, _ = w.Write([]byte(`{"data":{"token":"t"}}`))
+				return
+			}
+			switch req.URL.Path {
+			case "/api/registries":
+				_, _ = w.Write([]byte(`{"data":[{"id":5,"name":"disp-lpx03","host":"127.0.0.1:1","type":"acr"}]}`))
+			case "/api/tasks":
+				var body services.ImagesRepoSyncCreateTaskRequest
+				_ = json.NewDecoder(req.Body).Decode(&body)
+				gotArch = body.Arch
+				_, _ = w.Write([]byte(`{"data":{"id":9,"status":"success","total":1,"succeeded":1,"items":[{"id":1,"source_ref":"docker.1102345.xyz/library/nginx:1.25","target_ref":"` + targetRef + `","status":"success"}]}}`))
+			case "/api/tasks/9":
+				_, _ = w.Write([]byte(`{"data":{"id":9,"status":"success","total":1,"succeeded":1,"items":[{"id":1,"source_ref":"docker.1102345.xyz/library/nginx:1.25","target_ref":"` + targetRef + `","status":"success"}]}}`))
+			default:
+				http.NotFound(w, req)
+			}
+		}))
+		defer ts.Close()
+		require.NoError(t, cs.SetImagesRepoSyncConfig(services.ImagesRepoSyncConfig{
+			BaseURL: ts.URL, Username: "u", Password: "p", DefaultArch: models.SyncArchAMD64ARM64,
+		}))
+		// 恢复为按库配置构造客户端（不再使用注入的 fake）
+		h.SetImagesRepoSyncClientFactory(nil)
+
+		taskID := irsSubmit(t, r, fmt.Sprintf(`{"images":["nginx:1.25"],"engine":"images_repo_sync","sync_mode":"flat","acr_registry_id":%d}`, acrID))
+		task := irsWaitTerminal(t, db, taskID)
+		assert.Equal(t, models.SyncArchAMD64ARM64, task.Arch)
+		assert.Equal(t, "amd64arm64", gotArch)
+	})
+}
+
+func TestModels_IsValidSyncArch(t *testing.T) {
+	for _, a := range []string{"", "all", "amd64", "arm64", "amd64arm64"} {
+		assert.True(t, models.IsValidSyncArch(a), "arch %q 应合法", a)
+	}
+	for _, a := range []string{"AMD64", "amd64,arm64", "amd64-arm64", "armv7", "riscv64"} {
+		assert.False(t, models.IsValidSyncArch(a), "arch %q 应非法", a)
+	}
+	assert.Equal(t, 10, len(models.SyncArchAMD64ARM64), "amd64arm64 需 ≤ SyncTask.Arch 列宽 varchar(16)")
 }

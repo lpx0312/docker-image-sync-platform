@@ -8,6 +8,7 @@ import {
   getGitHubConclusionText,
   getSyncEngineText,
   getSyncModeText,
+  getSyncArchHint,
   getStatusType,
   getStatusText,
   syncModeOptions,
@@ -120,7 +121,9 @@ describe('同步方式与同步类型映射', () => {
     expect(getSyncModeText('replace_host')).toBe('仅替换仓库地址')
     expect(getSyncModeText('unknown')).toBe('—')
     expect(syncModeOptions.map((opt) => opt.value)).toEqual(['flat', 'preserve_path', 'replace_host'])
-    expect(syncArchOptions.map((opt) => opt.value)).toEqual(['all', 'amd64', 'arm64'])
+    expect(syncArchOptions.map((opt) => opt.value)).toEqual(['amd64arm64', 'all', 'amd64', 'arm64'])
+    expect(getSyncArchHint('amd64arm64')).toContain('linux/amd64')
+    expect(getSyncArchHint('unknown')).toBe('')
   })
 
   it('重试中与已跳过状态有对应文案', () => {

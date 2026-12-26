@@ -338,7 +338,7 @@ func printTaskResult(st *syncStatusResponse) {
 func init() {
 	syncCmd.Flags().String("acr", "", "目标镜像仓库（别名优先，兼容 namespace；不指定则按亲和性自动选择）")
 	syncCmd.Flags().String("target-tag", "", "目标 Tag（默认沿用源镜像 Tag）")
-	syncCmd.Flags().String("arch", "", "目标架构，如 amd64 / arm64")
+	syncCmd.Flags().String("arch", "", "目标架构。接口同步（--engine images_repo_sync）可取 amd64arm64（AMD64+ARM64，默认）/ all / amd64 / arm64；GitHub Actions 方式为 amd64 / arm64")
 	syncCmd.Flags().String("desc", "", "任务描述")
 	syncCmd.Flags().Bool("force", false, "跳过提交前查重拦截")
 	syncCmd.Flags().Bool("no-wait", false, "提交后立即返回 task-id，不等待完成")

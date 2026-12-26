@@ -139,7 +139,7 @@ type SyncTask struct {
 	Progress        float64        `json:"progress" gorm:"type:decimal(5,2);default:0.00"` // 任务进度百分比（0.00-100.00）
 	Engine          string         `json:"engine" gorm:"type:varchar(32);default:'github_actions'"` // 同步执行方式，见 SyncEngine* 常量
 	SyncMode        string         `json:"sync_mode" gorm:"type:varchar(32);default:''"`     // 接口同步的目标路径模式，见 SyncMode* 常量
-	Arch            string         `json:"arch" gorm:"type:varchar(16);default:''"`          // 接口同步的架构：amd64 / arm64 / all
+	Arch            string         `json:"arch" gorm:"type:varchar(16);default:''"`          // 接口同步的架构：amd64 / arm64 / amd64arm64 / all
 	IrsTaskID       int64          `json:"irs_task_id" gorm:"type:bigint;default:0"`        // images-repo-sync 侧最近一次任务 ID
 	CreatedAt       time.Time      `json:"created_at" gorm:"index"`                        // 创建时间，建立索引以提高时间范围查询性能
 	UpdatedAt       time.Time      `json:"updated_at"`                                     // 更新时间
@@ -352,17 +352,24 @@ func IsValidSyncMode(mode string) bool {
 	return false
 }
 
-// 接口同步支持的架构取值
+// 接口同步支持的架构取值（与 images-repo-sync 的 skopeo.Arch* 一致）
+//
+//   - all: 完整 manifest list 原样复制，含 386 / arm v7 / ppc64le / s390x 等冷门架构
+//   - amd64arm64: 仅保留 linux/amd64 与 linux/arm64，逐架构复制后合并为 manifest list
 const (
-	SyncArchAll   = "all"
-	SyncArchAMD64 = "amd64"
-	SyncArchARM64 = "arm64"
+	SyncArchAll       = "all"
+	SyncArchAMD64     = "amd64"
+	SyncArchARM64     = "arm64"
+	SyncArchAMD64ARM64 = "amd64arm64"
 )
+
+// SyncArchHelp 校验失败时提示给用户的合法取值列表
+const SyncArchHelp = "all（全部架构）、amd64、arm64 或 amd64arm64（AMD64+ARM64）"
 
 // IsValidSyncArch 判断接口同步的架构取值是否合法（空值表示使用默认架构）
 func IsValidSyncArch(arch string) bool {
 	switch arch {
-	case "", SyncArchAll, SyncArchAMD64, SyncArchARM64:
+	case "", SyncArchAll, SyncArchAMD64, SyncArchARM64, SyncArchAMD64ARM64:
 		return true
 	}
 	return false

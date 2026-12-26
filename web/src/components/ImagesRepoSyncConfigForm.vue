@@ -90,10 +90,13 @@
               :key="opt.value"
               :label="opt.label"
               :value="opt.value"
-            />
+            >
+              <span>{{ opt.label }}</span>
+              <span class="option-hint">{{ getSyncArchHint(opt.value) }}</span>
+            </el-option>
           </el-select>
           <div class="form-tip">
-            同步页未指定架构时使用；「全部架构」与 GitHub Actions 方式的行为一致
+            同步页未指定架构时使用。<template v-if="form.default_arch">{{ getSyncArchHint(form.default_arch) }}。</template>
           </div>
         </el-form-item>
       </el-form>
@@ -116,7 +119,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Link } from '@element-plus/icons-vue'
 import { systemAPI } from '@/api'
-import { syncArchOptions } from '@/utils/status'
+import { syncArchOptions, getSyncArchHint } from '@/utils/status'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -128,7 +131,7 @@ const form = reactive({
   username: '',
   password: '',
   docker_hub_proxy: '',
-  default_arch: 'all'
+  default_arch: 'amd64arm64'
 })
 
 const loadConfig = async () => {
@@ -141,7 +144,7 @@ const loadConfig = async () => {
         username: response.data.username || '',
         password: response.data.password || '',
         docker_hub_proxy: response.data.docker_hub_proxy || '',
-        default_arch: response.data.default_arch || 'all'
+        default_arch: response.data.default_arch || 'amd64arm64'
       })
     }
   } catch (error) {
@@ -256,6 +259,13 @@ onMounted(() => {
   color: #909399;
   margin-top: 4px;
   line-height: 1.5;
+}
+
+.option-hint {
+  float: right;
+  font-size: 12px;
+  color: #909399;
+  margin-left: 16px;
 }
 
 .connection-status {

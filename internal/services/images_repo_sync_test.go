@@ -542,7 +542,7 @@ func TestConfigService_ImagesRepoSyncConfig_RoundTrip(t *testing.T) {
 	assert.Equal(t, "admin", got.Username)
 	assert.Equal(t, "secret", got.Password)
 	assert.Equal(t, "docker.1102345.xyz", got.DockerHubProxy)
-	assert.Equal(t, "all", got.DefaultArch) // 未指定时回落默认架构
+	assert.Equal(t, ImagesRepoSyncDefaultArch, got.DefaultArch) // 未指定时回落默认架构
 	assert.True(t, got.IsConfigured())
 
 	// 密码在库中为密文

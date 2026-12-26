@@ -77,7 +77,7 @@ func (h *ConfigHandler) UpdateImagesRepoSyncConfig(c *gin.Context) {
 		return
 	}
 	if req.DefaultArch != "" && !models.IsValidSyncArch(req.DefaultArch) {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "默认架构只能是 all、amd64 或 arm64"})
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "默认架构只能是 " + models.SyncArchHelp})
 		return
 	}
 	req.Password = h.resolveImagesRepoSyncPassword(req.Password)

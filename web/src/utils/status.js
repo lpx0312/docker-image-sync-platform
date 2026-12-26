@@ -49,10 +49,31 @@ export const syncModeOptions = [
  * 接口同步的架构选项（与后端 SyncArch* 常量一致）
  */
 export const syncArchOptions = [
+  { value: 'amd64arm64', label: 'AMD64 + ARM64' },
   { value: 'all', label: '全部架构' },
-  { value: 'amd64', label: 'amd64' },
-  { value: 'arm64', label: 'arm64' }
+  { value: 'amd64', label: '仅 AMD64' },
+  { value: 'arm64', label: '仅 ARM64' }
 ]
+
+/**
+ * 架构取值的中文说明
+ */
+const syncArchHintMap = {
+  amd64arm64: '仅保留 linux/amd64 与 linux/arm64，体积更小',
+  all: '完整 manifest list 原样复制，含 386 / arm v7 / ppc64le / s390x 等',
+  amd64: '仅保留 linux/amd64',
+  arm64: '仅保留 linux/arm64'
+}
+
+/**
+ * 获取接口同步架构取值的说明
+ *
+ * @param {string} arch - 架构取值
+ * @returns {string} 说明文案
+ */
+export function getSyncArchHint(arch) {
+  return syncArchHintMap[arch] || ''
+}
 
 const syncModeTextMap = Object.fromEntries(syncModeOptions.map((opt) => [opt.value, opt.label]))
 
@@ -227,6 +248,7 @@ export default {
   getGitHubConclusionText,
   getSyncEngineText,
   getSyncModeText,
+  getSyncArchHint,
   getStatusType,
   getStatusText
 }

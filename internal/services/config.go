@@ -124,7 +124,7 @@ type ImagesRepoSyncConfig struct {
 	Username       string `json:"username"`        // 登录用户名
 	Password       string `json:"password"`        // 登录密码（加密存储）
 	DockerHubProxy string `json:"docker_hub_proxy"` // Docker Hub 镜像代理域名（如 docker.1102345.xyz），为空表示不改写源地址
-	DefaultArch    string `json:"default_arch"`    // 默认同步架构：all / amd64 / arm64
+	DefaultArch    string `json:"default_arch"`    // 默认同步架构：all / amd64 / arm64 / amd64arm64
 }
 
 // images-repo-sync 配置键名与分组
@@ -135,7 +135,8 @@ const (
 	ImagesRepoSyncKeyDockerHubProxy = "irs_docker_hub_proxy"
 	ImagesRepoSyncKeyDefaultArch    = "irs_default_arch"
 	ImagesRepoSyncConfigGroup       = "images_repo_sync"
-	ImagesRepoSyncDefaultArch       = "all"
+	// 未指定架构时的默认值：仅保留 linux/amd64 与 linux/arm64，去掉 386/arm v7/ppc64le/s390x 等冷门架构
+	ImagesRepoSyncDefaultArch       = models.SyncArchAMD64ARM64
 )
 
 // NewConfigService 创建新的配置服务实例
